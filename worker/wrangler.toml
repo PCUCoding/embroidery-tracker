@@ -1,0 +1,8 @@
+name = "embroidery-tracker-api"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "embroidery-tracker"
+database_id = "10e06af6-8d30-4f92-98cd-4d8d997d931a"
