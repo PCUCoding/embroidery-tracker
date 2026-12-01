@@ -521,7 +521,7 @@ function orderSheet(id){
       ST.map(s => `<button class="chip" data-act="setstatus" data-k="${s.k}" data-id="${esc(id)}" aria-pressed="${s.k === o.status}">${esc(s.tab)}</button>`).join('') + `</div>
       <div class="two"><div class="field"><label for="fCust">Customer</label><input id="fCust" data-field="customer" value="${esc(o.customer || '')}" maxlength="80"></div>
       <div class="field"><label for="fNote">Note</label><input id="fNote" data-field="note" value="${esc(o.note || '')}" maxlength="120"></div></div>
-      <div class="two"><div class="field"><label for="fBins">Bins</label><input id="fBins" data-bins="1" value="${esc(binsOf(o).join(', '))}" placeholder="e.g. 33, 7, 35" autocomplete="off" spellcheck="false"></div>
+      <div class="two"><div class="field"><label for="fBins">Bins</label><input id="fBins" data-bins="1" value="${esc(binsOf(o).join(', '))}" placeholder="e.g. 12, 24, 7" autocomplete="off" spellcheck="false"></div>
       <div class="field"><label for="fBoxes">Full case boxes</label><input id="fBoxes" data-boxes="1" type="number" inputmode="numeric" min="0" max="999" value="${boxesOf(o) || ''}" placeholder="How many"></div></div>
       <details><summary>Fix the date for “${esc(ST[idx].tab)}”</summary>
         <div class="field"><input type="date" id="fixDate" data-fix="${esc(o.status)}" value="${esc(isDate(dd[o.status]) ? dd[o.status] : today())}"></div>
@@ -548,7 +548,7 @@ function addSheet(pre){
     <div class="field"><label for="addStatus">Status</label><select id="addStatus">${ST.map(s => `<option value="${s.k}" ${s.k === st ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></div>
     <div class="field"><label for="addDate">Date it got there</label><input type="date" id="addDate" value="${today()}"></div>
   </div>
-  <div class="two"><div class="field"><label for="addBins">Bins</label><input id="addBins" placeholder="e.g. 33, 7, 35" autocomplete="off" spellcheck="false" value="${esc(pre.bins || '')}"></div>
+  <div class="two"><div class="field"><label for="addBins">Bins</label><input id="addBins" placeholder="e.g. 12, 24, 7" autocomplete="off" spellcheck="false" value="${esc(pre.bins || '')}"></div>
   <div class="field"><label for="addBoxes">Full case boxes</label><input id="addBoxes" type="number" inputmode="numeric" min="0" max="999" placeholder="How many"></div></div>
   <div class="hint" id="addBinsHint"></div>
   <div class="hint">For orders already at embroidery, pick “At embroidery” and the day they were dropped off.</div>
