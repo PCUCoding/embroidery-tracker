@@ -128,6 +128,8 @@ h2{font-size:20px;margin:0 0 6px}
 .ro{border-radius:12px;border:1px dashed var(--line);padding:11px 12px;font-size:16px;min-height:46px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tag{font-size:11.5px;font-weight:700;letter-spacing:.02em;color:var(--mute);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
 .custline{font-size:15px;font-weight:600;margin-top:2px}
+.poline{font-size:13.5px;color:var(--mute);margin-top:1px}
+.pocard{display:block;font-size:13px;color:var(--mute);margin-top:1px}
 .names{list-style:none;margin:-4px 0 12px;padding:0;font-size:14px}
 .names li{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid var(--line)}
 .names li span:last-child{text-align:right}
@@ -438,6 +440,7 @@ function cardHtml(o, showBadge){
     <span class="main">
       <span class="ordno">${esc(o.id)}</span>
       ${meta ? `<span class="cust" style="display:block">${esc(meta)}</span>` : ''}
+      ${o.po ? `<span class="pocard">PO ${esc(o.po)}</span>` : ''}
       ${hasLoad(o) ? `<span class="bins">${esc(loadText(o))}</span>` : ''}
       <span class="sub" style="display:block">${esc(subline(o))}${byOf(o) ? ' · ' + esc(byOf(o)) : ''}</span>
       ${showBadge ? `<span class="badge s-${esc(o.status)}">${esc((ST[ix(o.status)] || ST[0]).label)}</span>` : ''}
@@ -451,7 +454,7 @@ function renderList(){
   let items, sum = '';
   if(needle){
     const binQ = needle.replace(/^BINS?\s*/, '');
-    items = all.filter(o => o.id.includes(needle) || binsOf(o).includes(binQ) || (o.customer || '').toUpperCase().includes(needle) || (o.note || '').toUpperCase().includes(needle))
+    items = all.filter(o => o.id.includes(needle) || binsOf(o).includes(binQ) || (o.customer || '').toUpperCase().includes(needle) || (o.po || '').toUpperCase().includes(needle) || (o.note || '').toUpperCase().includes(needle))
       .sort((a, b) => ix(a.status) - ix(b.status) || sortKey(a) - sortKey(b));
     sum = `<span><b>${items.length}</b> match${items.length === 1 ? '' : 'es'} for “${esc(q.trim())}”</span><span></span>`;
   } else {
@@ -513,7 +516,7 @@ function orderSheet(id){
   if(!o) return '<div class="empty">This order was removed.</div><button class="btn" data-act="close">Close</button>';
   const idx = ix(o.status), nxt = ST[idx + 1], p = pill(o), dd = o.d || {};
   const log = (o.log || []).slice().reverse();
-  let h = `<div class="sh-head"><div><div class="ordno big">${esc(id)}</div>${o.customer ? `<div class="custline">${esc(o.customer)}</div>` : ''}<span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
+  let h = `<div class="sh-head"><div><div class="ordno big">${esc(id)}</div>${o.customer ? `<div class="custline">${esc(o.customer)}</div>` : ''}${o.po ? `<div class="poline">PO ${esc(o.po)}</div>` : ''}<span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
   <div class="bigdur ${p.cls}"><b>${esc(p.big)}</b><span>${esc(p.small)}</span></div>
   <div class="hint" style="margin-top:-6px;text-align:center">${esc(subline(o))}${byOf(o) ? ' · by ' + esc(byOf(o)) : ''}</div>
   ${hasLoad(o) ? `<div class="binbox"><b>${esc(loadText(o))}</b></div>` : (isVendor() ? '' : '<div class="binbox none">No bins or boxes entered yet</div>')}`;
@@ -529,7 +532,10 @@ function orderSheet(id){
       <div class="two">${o.fromSage
         ? `<div class="field"><label>Customer</label><div class="ro">${esc(o.customer)} <span class="tag">from Sage</span></div></div>`
         : `<div class="field"><label for="fCust">Customer <small>(not in Sage)</small></label><input id="fCust" data-field="customer" value="${esc(o.customer || '')}" maxlength="80"></div>`}
-      <div class="field"><label for="fNote">Note</label><input id="fNote" data-field="note" value="${esc(o.note || '')}" maxlength="120"></div></div>
+      ${o.poFromSage
+        ? `<div class="field"><label>PO</label><div class="ro">${esc(o.po)} <span class="tag">from Sage</span></div></div>`
+        : `<div class="field"><label for="fPo">PO <small>(not in Sage)</small></label><input id="fPo" data-field="po" value="${esc(o.po || '')}" maxlength="40" autocomplete="off"></div>`}</div>
+      <div class="field"><label for="fNote">Note</label><input id="fNote" data-field="note" value="${esc(o.note || '')}" maxlength="120"></div>
       <div class="two"><div class="field"><label for="fBins">Bins</label><input id="fBins" data-bins="1" value="${esc(binsOf(o).join(', '))}" placeholder="e.g. 12, 24, 7" autocomplete="off" spellcheck="false"></div>
       <div class="field"><label for="fBoxes">Full case boxes</label><input id="fBoxes" data-boxes="1" type="number" inputmode="numeric" min="0" max="999" value="${boxesOf(o) || ''}" placeholder="How many"></div></div>
       <details><summary>Fix the date for “${esc(ST[idx].tab)}”</summary>
@@ -593,14 +599,15 @@ function updateAddCount(){
   showAddNames(rows);
 }
 // Sage bill-to names for numbers typed or scanned into Add. '' means looked up and not found.
-const sageNames = {};
+const sageNames = {}, sagePos = {};
 let namesTimer = null;
 function showAddNames(rows){
   const ul = $('#addNames'); if(!ul) return;
   const fresh = rows.filter(r => !orders[r.id]).slice(0, 50);
   ul.innerHTML = fresh.map(r => {
     const n = sageNames[r.id];
-    const right = n ? esc(n) : n === '' ? `<span class="miss">${r.customer ? esc(r.customer) + ' (typed)' : 'Not in Sage yet'}</span>` : '<span class="miss">Checking Sage…</span>';
+    const po = sagePos[r.id];
+    const right = n || po ? esc([n, po ? 'PO ' + po : ''].filter(Boolean).join(' · ')) : n === '' ? `<span class="miss">${r.customer ? esc(r.customer) + ' (typed)' : 'Not in Sage yet'}</span>` : '<span class="miss">Checking Sage…</span>';
     return `<li><span>${esc(r.id)}</span><span>${right}</span></li>`;
   }).join('');
   const missing = fresh.map(r => r.id).filter(id => !(id in sageNames));
@@ -611,7 +618,7 @@ async function lookupNames(ids){
   try{
     const res = await call('GET', '/api/lookup?ids=' + encodeURIComponent(ids.join(',')));
     const j = await res.json();
-    ids.forEach(id => { sageNames[id] = (j.names && j.names[id]) || ''; });
+    ids.forEach(id => { sageNames[id] = (j.names && j.names[id]) || ''; sagePos[id] = (j.pos && j.pos[id]) || ''; });
   }catch(e){ ids.forEach(id => { if(!(id in sageNames)) sageNames[id] = ''; }); }
   if(sheet && sheet.type === 'add') showAddNames(parseLines($('#addTxt') ? $('#addTxt').value : '').rows);
 }
@@ -629,10 +636,10 @@ function settingsSheet(welcome){
 }
 function csv(){
   const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const head = ['Order','Customer','Note','Bins','Boxes','Status','Status set by','Ready to send','At embroidery','Embroidery complete','Shipped','Days at embroidery'];
+  const head = ['Order','Customer','PO','Note','Bins','Boxes','Status','Status set by','Ready to send','At embroidery','Embroidery complete','Shipped','Days at embroidery'];
   const rows = Object.values(orders).sort((a, b) => a.id.localeCompare(b.id)).map(o => {
     const d = o.d || {}, m = metrics(o);
-    return [o.id, o.customer, o.note, binsOf(o).join(' '), boxesOf(o) || '', (ST[ix(o.status)] || {}).label, byOf(o), d.ready, d.embroidery, d.done, d.shipped, m.embDays == null ? '' : m.embDays].map(cell).join(',');
+    return [o.id, o.customer, o.po, o.note, binsOf(o).join(' '), boxesOf(o) || '', (ST[ix(o.status)] || {}).label, byOf(o), d.ready, d.embroidery, d.done, d.shipped, m.embDays == null ? '' : m.embDays].map(cell).join(',');
   });
   return [head.map(cell).join(',')].concat(rows).join('\n');
 }
@@ -649,7 +656,7 @@ async function doAdd(){
   for(const r of fresh){
     const ok = await enqueue(async () => {
       const now = new Date().toISOString();
-      const rec = {customer: sageNames[r.id] || r.customer, note: '', status, d: {[status]: date}, createdAt: now, updatedAt: now, log: [entry(status, date)]};
+      const rec = {customer: sageNames[r.id] || r.customer, po: sagePos[r.id] || '', note: '', status, d: {[status]: date}, createdAt: now, updatedAt: now, log: [entry(status, date)]};
       if(fresh.length === 1){
         const b = parseBins($('#addBins') ? $('#addBins').value : ''); if(b.length) rec.bins = b;
         const n = parseBoxes($('#addBoxes') ? $('#addBoxes').value : ''); if(n) rec.boxes = n;

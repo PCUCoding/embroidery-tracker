@@ -1,7 +1,8 @@
 <#
 Embroidery Tracker: Sage 300 customer names
-Reads each shipment's bill-to name (OESHIH: SHINUMBER, BILNAME) from Sage and sends new or
-changed names to the Embroidery Tracker server, which shows them as "Customer" in the app.
+Reads each shipment's bill-to name and PO number (OESHIH: SHINUMBER, BILNAME, PONUMBER) from Sage
+and sends new or changed ones to the Embroidery Tracker server, which shows them as "Customer" and
+"PO" in the app.
 It only reads from Sage (use the read-only AccessRO login).
 
 Put this file in a folder with no spaces in its path, e.g. C:\EmbroiderySync, on a computer that is
@@ -92,8 +93,8 @@ try {
   $cmd = $cn.CreateCommand()
   $cmd.CommandTimeout = 120
 
-  # Shipment number and bill-to name only. AUDTDATE/AUDTTIME change whenever Sage saves the shipment.
-  $sqlText = "SELECT RTRIM(SHINUMBER) AS id, RTRIM(BILNAME) AS name, AUDTDATE AS d, AUDTTIME AS t " +
+  # Shipment number, bill-to name and PO only. AUDTDATE/AUDTTIME change whenever Sage saves the shipment.
+  $sqlText = "SELECT RTRIM(SHINUMBER) AS id, RTRIM(BILNAME) AS name, RTRIM(PONUMBER) AS po, AUDTDATE AS d, AUDTTIME AS t " +
              "FROM dbo.OESHIH WITH (NOLOCK) WHERE RTRIM(SHINUMBER) <> ''"
   if ($since) {
     $sqlText += ' AND (AUDTDATE > @d OR (AUDTDATE = @d AND AUDTTIME >= @t))'
@@ -114,7 +115,7 @@ try {
     $r = $cmd.ExecuteReader()
     while ($r.Read()) {
       $d = [decimal]$r['d']; $t = [decimal]$r['t']
-      $rows.Add([pscustomobject]@{ id = [string]$r['id']; name = [string]$r['name'] })
+      $rows.Add([pscustomobject]@{ id = [string]$r['id']; name = [string]$r['name']; po = [string]$r['po'] })
       if ($d -gt $maxD -or ($d -eq $maxD -and $t -gt $maxT)) { $maxD = $d; $maxT = $t }
     }
     $r.Close()
@@ -132,7 +133,7 @@ try {
   # Only move the "last checked" point forward once everything was accepted.
   if ($rows.Count) {
     @{ d = $maxD; t = $maxT } | ConvertTo-Json | Set-Content -Path $State
-    Write-Log ('{0} shipment(s) checked, {1} customer name(s) new or updated.' -f $rows.Count, $changed)
+    Write-Log ('{0} shipment(s) checked, {1} new or updated in the tracker.' -f $rows.Count, $changed)
   } elseif (-not $since) {
     Write-Log 'No shipments found in Sage for that period.'
   }

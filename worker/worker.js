@@ -5,8 +5,8 @@
 //                  (it can see bins and box counts but not change them)
 // The server stamps who made each change from the code used, so a phone can't fake it.
 // Until any USER_/VENDOR_ secret exists, the old shared TEAM_CODE still works (shown as "Team").
-// Customer names come from Sage 300 (the shipment's bill-to name): a script on the office server
-// posts them to /api/sage-sync with the SYNC_KEY secret. A Sage name always wins over a typed one.
+// Customer name and PO come from Sage 300 (the shipment's bill-to name and PO number): a script on the
+// office server posts them to /api/sage-sync with the SYNC_KEY secret. Sage always wins over typed values.
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -87,9 +87,13 @@ function mergeLog(old, body, name, now) {
   return out.slice(-MAX_LOG);
 }
 
-// The order as the app sees it: the Sage bill-to name, when there is one, is the Customer.
-function withName(data, id, sage) {
-  return sage ? { ...data, id, customer: sage, fromSage: true } : { ...data, id, fromSage: false };
+// The order as the app sees it: Sage's bill-to name and PO, when there are any, are the Customer and PO.
+function withName(data, id, sage, spo) {
+  return {
+    ...data, id,
+    customer: sage || data.customer || '', fromSage: !!sage,
+    po: spo || data.po || '', poFromSage: !!spo
+  };
 }
 
 let ready = false;
@@ -97,7 +101,7 @@ async function ensureSchema(db) {
   if (ready) return;
   await db.batch([
     db.prepare('CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, data TEXT NOT NULL, rev INTEGER NOT NULL)'),
-    db.prepare('CREATE TABLE IF NOT EXISTS sage_names (id TEXT PRIMARY KEY, name TEXT NOT NULL)'),
+    db.prepare("CREATE TABLE IF NOT EXISTS sage_names (id TEXT PRIMARY KEY, name TEXT NOT NULL, po TEXT NOT NULL DEFAULT '')"),
     db.prepare('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL)')
   ]);
   ready = true;
@@ -115,19 +119,20 @@ async function sageSync(req, env) {
   const rows = body && Array.isArray(body.rows) ? body.rows : null;
   if (!rows || rows.length > MAX_SYNC_ROWS) return json({ error: 'bad rows' }, 400);
   await ensureSchema(env.DB);
-  // Up to 50 rows per statement (D1 allows 100 values per statement and ~50 statements per request).
+  // Up to 30 rows per statement (D1 allows 100 values per statement and ~50 statements per request).
   const named = new Map(), blank = new Set();
+  const tidy = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
   for (const r of rows) {
     const id = String((r && r.id) || '').trim().toUpperCase();
-    const name = String((r && r.name) || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const name = tidy(r && r.name, 120), po = tidy(r && r.po, 40);
     if (!ID_RE.test(id)) continue;
-    if (name) { named.set(id, name); blank.delete(id); } else { blank.add(id); named.delete(id); }
+    if (name || po) { named.set(id, [name, po]); blank.delete(id); } else { blank.add(id); named.delete(id); }
   }
-  const stmts = [], pairs = [...named], gone = [...blank];
-  for (let i = 0; i < pairs.length; i += 50) {
-    const part = pairs.slice(i, i + 50);
-    stmts.push(env.DB.prepare('INSERT INTO sage_names (id, name) VALUES ' + part.map((_, j) => `(?${2 * j + 1}, ?${2 * j + 2})`).join(', ') +
-      ' ON CONFLICT(id) DO UPDATE SET name = excluded.name WHERE sage_names.name <> excluded.name').bind(...part.flat()));
+  const stmts = [], rowsIn = [...named].map(([id, [name, po]]) => [id, name, po]), gone = [...blank];
+  for (let i = 0; i < rowsIn.length; i += 30) {
+    const part = rowsIn.slice(i, i + 30);
+    stmts.push(env.DB.prepare('INSERT INTO sage_names (id, name, po) VALUES ' + part.map((_, j) => `(?${3 * j + 1}, ?${3 * j + 2}, ?${3 * j + 3})`).join(', ') +
+      ' ON CONFLICT(id) DO UPDATE SET name = excluded.name, po = excluded.po WHERE sage_names.name <> excluded.name OR sage_names.po <> excluded.po').bind(...part.flat()));
   }
   for (let i = 0; i < gone.length; i += 100) {
     const part = gone.slice(i, i + 100);
@@ -154,17 +159,17 @@ export default {
     if (url.pathname === '/api/me') return user ? json({ name: user.name, role: user.role }) : json({ error: 'unauthorized' }, 401);
 
     if (url.pathname === '/api/lookup') {
-      // Sage bill-to names for SH numbers being typed or scanned in: ?ids=SH013194,SH013195
+      // Sage bill-to names and POs for SH numbers being typed or scanned in: ?ids=SH013194,SH013195
       if (!user) return json({ error: 'unauthorized' }, 401);
       if (user.role === 'vendor') return json({ error: 'not allowed' }, 403);
       await ensureSchema(env.DB);
       const ids = [...new Set(String(url.searchParams.get('ids') || '').toUpperCase().split(',').map(s => s.trim()).filter(s => ID_RE.test(s)))].slice(0, 50);
-      const names = {};
+      const names = {}, pos = {};
       if (ids.length) {
-        const { results } = await env.DB.prepare(`SELECT id, name FROM sage_names WHERE id IN (${ids.map((_, i) => '?' + (i + 1)).join(',')})`).bind(...ids).all();
-        for (const r of results) names[r.id] = r.name;
+        const { results } = await env.DB.prepare(`SELECT id, name, po FROM sage_names WHERE id IN (${ids.map((_, i) => '?' + (i + 1)).join(',')})`).bind(...ids).all();
+        for (const r of results) { if (r.name) names[r.id] = r.name; if (r.po) pos[r.id] = r.po; }
       }
-      return json({ names });
+      return json({ names, pos });
     }
 
     const m = url.pathname.match(/^\/api\/orders(?:\/([A-Za-z0-9_-]{1,40}))?$/);
@@ -179,8 +184,8 @@ export default {
       const meta = await env.DB.prepare("SELECT v FROM meta WHERE k = 'ver'").first();
       const etag = `"${vendor ? 'v' : 's'}-${meta ? meta.v : 0}"`;
       if ((req.headers.get('If-None-Match') || '').replace(/^W\//, '') === etag) return new Response(null, { status: 304, headers: { ETag: etag, ...CORS } });
-      const { results } = await env.DB.prepare('SELECT o.id AS id, o.data AS data, s.name AS sage FROM orders o LEFT JOIN sage_names s ON s.id = o.id').all();
-      let orders = results.map(r => withName(JSON.parse(r.data), r.id, r.sage));
+      const { results } = await env.DB.prepare('SELECT o.id AS id, o.data AS data, s.name AS sage, s.po AS spo FROM orders o LEFT JOIN sage_names s ON s.id = o.id').all();
+      let orders = results.map(r => withName(JSON.parse(r.data), r.id, r.sage, r.spo));
       if (vendor) orders = orders.filter(o => VENDOR_STATUSES.includes(o.status));
       return json({ orders }, 200, { ETag: etag });
     }
@@ -192,13 +197,14 @@ export default {
       try { body = JSON.parse(text); } catch (e) { return json({ error: 'bad json' }, 400); }
       if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'bad body' }, 400);
       if (!STATUSES.includes(body.status)) return json({ error: 'bad status' }, 400);
-      delete body.id; delete body.fromSage;
+      delete body.id; delete body.fromSage; delete body.poFromSage;
+      if ('po' in body) body.po = String(body.po || '').trim().slice(0, 40);
       if ('bins' in body) body.bins = cleanBins(body.bins);
       if ('boxes' in body) { const n = parseInt(body.boxes, 10); body.boxes = n > 0 ? Math.min(n, 999) : 0; }
 
-      const row = await env.DB.prepare('SELECT o.data AS data, s.name AS sage FROM (SELECT ?1 AS id) k LEFT JOIN orders o ON o.id = k.id LEFT JOIN sage_names s ON s.id = k.id').bind(id).first();
+      const row = await env.DB.prepare('SELECT o.data AS data, s.name AS sage, s.po AS spo FROM (SELECT ?1 AS id) k LEFT JOIN orders o ON o.id = k.id LEFT JOIN sage_names s ON s.id = k.id').bind(id).first();
       const old = row && row.data ? JSON.parse(row.data) : null;
-      const sage = row ? row.sage : null;
+      const sage = row ? row.sage : null, spo = row ? row.spo : null;
       const now = new Date().toISOString();
 
       if (vendor) {
@@ -211,9 +217,10 @@ export default {
           d.done = nd;
         } else delete d.done;
         body = { ...old, status: body.status, d, log: [] };
-      } else if (sage && old) {
-        // The app shows the Sage name; don't let it overwrite the name typed before Sage had one.
-        body.customer = old.customer || '';
+      } else if (old) {
+        // The app shows Sage's values; don't let them overwrite what was typed before Sage had them.
+        if (sage) body.customer = old.customer || '';
+        if (spo) body.po = old.po || '';
       }
 
       const rec = { ...body, log: mergeLog(old, body, user.name, now), updatedAt: now, updatedBy: user.name };
@@ -228,7 +235,7 @@ export default {
         ).bind(id, data),
         bump(env.DB)
       ]);
-      return json({ ok: true, order: withName(rec, id, sage) });
+      return json({ ok: true, order: withName(rec, id, sage, spo) });
     }
 
     if (req.method === 'DELETE' && id) {

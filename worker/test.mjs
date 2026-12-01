@@ -149,6 +149,23 @@ let big = Array.from({length:1001}, (_, i) => ({id:'SH9' + String(i).padStart(5,
 r = await sync(big); ok('more than 1000 rows in one post -> 400', r.status===400);
 r = await worker.fetch(new Request('https://x/api/sage-sync', {method:'GET', headers:{'X-Sync-Key':'sync-secret-123'}}), env); ok('sync only accepts POST', r.status===405);
 
+// PO numbers from Sage
+r = await sync([{id:'SH000050', name:'Acme Uniforms', po:' 4500123 '}, {id:'SH000051', name:'', po:'PO-77'}]);
+j = await r.json(); ok('names and POs stored', j.changed===2, j);
+r = await call('GET','/api/lookup?ids=SH000050,SH000051'); j = await r.json();
+ok('lookup returns POs', j.pos.SH000050==='4500123' && j.pos.SH000051==='PO-77' && j.names.SH000050==='Acme Uniforms' && !j.names.SH000051, j);
+r = await call('PUT','/api/orders/SH000050',{code:KALE, body:{status:'ready',po:'typed po',d:{ready:'2026-12-01'},log:[{s:'ready',d:'2026-12-01'}]}});
+j = await r.json(); ok('saved order shows Sage PO', j.order.po==='4500123' && j.order.poFromSage===true, j.order);
+r = await call('PUT','/api/orders/SH000051',{code:KALE, body:{status:'ready',customer:'Typed Name',d:{ready:'2026-12-01'},log:[{s:'ready',d:'2026-12-01'}]}});
+o = await one('SH000051'); ok('PO from Sage with typed Customer when Sage has no name', o.po==='PO-77' && o.poFromSage && o.customer==='Typed Name' && !o.fromSage, o);
+r = await sync([{id:'SH000050', name:'Acme Uniforms', po:'4500123'}]); j = await r.json(); ok('same name and PO: no change', j.changed===0, j);
+r = await sync([{id:'SH000050', name:'Acme Uniforms', po:'4500999'}]); j = await r.json(); ok('PO change alone is picked up', j.changed===1, j);
+o = await one('SH000050'); ok('new PO shows', o.po==='4500999', o);
+r = await call('PUT','/api/orders/SH000052',{code:CAM, body:{status:'ready',po:'  MANUAL-1 ',d:{ready:'2026-12-01'},log:[{s:'ready',d:'2026-12-01'}]}});
+o = await one('SH000052'); ok('order not in Sage keeps a typed PO', o.po==='MANUAL-1' && o.poFromSage===false, o);
+r = await call('PUT','/api/orders/SH000050',{code:CAM, body:{...(await one('SH000050')), note:'x'}});
+o = await one('SH000050'); ok('saving an order keeps the typed PO underneath the Sage one', o.po==='4500999' && o.note==='x', o);
+
 // Validation, CORS, delete
 r = await call('PUT','/api/orders/SH000010',{body:{status:'nope'}}); ok('bad status -> 400', r.status===400);
 r = await call('PUT','/api/orders/bad%20id',{body:{status:'ready'}}); ok('bad id -> 404', r.status===404);
