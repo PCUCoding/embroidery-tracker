@@ -96,6 +96,23 @@ o = await one('SH000020');
 ok('vendor cannot change bins', r.status===200 && o.status==='done' && JSON.stringify(o.bins)===JSON.stringify(['33','7','36']) && !o.log.at(-1).bins, o);
 ok('vendor still sees bins', ((await get(EMB)).find(x => x.id==='SH000020') || {}).bins?.length===3);
 
+// Full case boxes (a count)
+r = await call('PUT','/api/orders/SH000030',{code:KALE, body:{status:'ready',d:{ready:'2026-12-01'},boxes:'4',bins:['33'],log:[{s:'ready',d:'2026-12-01'}]}});
+o = await one('SH000030');
+ok('boxes saved as a number', o.boxes===4, o.boxes);
+ok('boxes logged by Kale', o.log.some(e => e.boxes===4 && e.by==='Kale'), o.log);
+r = await call('PUT','/api/orders/SH000030',{code:CAM, body:{...o, boxes:5}});
+o = await one('SH000030');
+ok('Cam changes boxes: logged by Cam', o.boxes===5 && o.log.at(-1).boxes===5 && o.log.at(-1).by==='Cam', o.log.at(-1));
+r = await call('PUT','/api/orders/SH000030',{code:CAM, body:{...o, boxes:-3}});
+o = await one('SH000030');
+ok('bad box count becomes 0 (cleared)', o.boxes===0 && o.log.at(-1).boxes===0, o);
+r = await call('PUT','/api/orders/SH000030',{code:CAM, body:{...o, boxes:2, status:'embroidery', d:{...o.d, embroidery:'2026-12-02'}, log:o.log.concat([{s:'embroidery',d:'2026-12-02'}])}});
+o = await one('SH000030');
+r = await call('PUT','/api/orders/SH000030',{code:EMB, body:{...o, status:'done', boxes:9, d:{...o.d, done:'2026-12-04'}}});
+o = await one('SH000030');
+ok('vendor cannot change boxes', r.status===200 && o.status==='done' && o.boxes===2 && !('boxes' in o.log.at(-1)), o);
+
 // Validation, CORS, delete
 r = await call('PUT','/api/orders/SH000010',{body:{status:'nope'}}); ok('bad status -> 400', r.status===400);
 r = await call('PUT','/api/orders/bad%20id',{body:{status:'ready'}}); ok('bad id -> 404', r.status===404);

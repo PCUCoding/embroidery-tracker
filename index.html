@@ -320,6 +320,12 @@ function parseBins(text){
 }
 const binsOf = o => Array.isArray(o.bins) ? o.bins : [];
 const binsText = o => { const b = binsOf(o); return b.length ? (b.length === 1 ? '1 bin: ' : b.length + ' bins: ') + b.join(', ') : ''; };
+// Full case boxes are labelled 1..N for the order, so only the count is kept.
+const parseBoxes = v => { const n = parseInt(String(v == null ? '' : v).replace(/[^0-9]/g, ''), 10); return n > 0 ? Math.min(n, 999) : 0; };
+const boxesOf = o => parseBoxes(o.boxes);
+const boxesText = n => n ? (n === 1 ? '1 box' : n + ' boxes (1–' + n + ')') : '';
+const hasLoad = o => boxesOf(o) > 0 || binsOf(o).length > 0;
+const loadText = o => [boxesText(boxesOf(o)), binsText(o)].filter(Boolean).join(' · ');
 const localDay = t => { const x = new Date(t); return isNaN(x) ? '' : x.getFullYear() + '-' + pad(x.getMonth()+1) + '-' + pad(x.getDate()); };
 
 // Name of whoever moved the order to its current status (from the server-stamped history).
@@ -425,7 +431,7 @@ function cardHtml(o, showBadge){
     <span class="main">
       <span class="ordno">${esc(o.id)}</span>
       ${meta ? `<span class="cust" style="display:block">${esc(meta)}</span>` : ''}
-      ${binsOf(o).length ? `<span class="bins">${esc(binsText(o))}</span>` : ''}
+      ${hasLoad(o) ? `<span class="bins">${esc(loadText(o))}</span>` : ''}
       <span class="sub" style="display:block">${esc(subline(o))}${byOf(o) ? ' · ' + esc(byOf(o)) : ''}</span>
       ${showBadge ? `<span class="badge s-${esc(o.status)}">${esc((ST[ix(o.status)] || ST[0]).label)}</span>` : ''}
     </span>
@@ -503,7 +509,7 @@ function orderSheet(id){
   let h = `<div class="sh-head"><div><div class="ordno big">${esc(id)}</div><span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
   <div class="bigdur ${p.cls}"><b>${esc(p.big)}</b><span>${esc(p.small)}</span></div>
   <div class="hint" style="margin-top:-6px;text-align:center">${esc(subline(o))}${byOf(o) ? ' · by ' + esc(byOf(o)) : ''}</div>
-  ${binsOf(o).length ? `<div class="binbox"><b>${esc(binsText(o))}</b></div>` : (isVendor() ? '' : '<div class="binbox none">No bins entered yet</div>')}`;
+  ${hasLoad(o) ? `<div class="binbox"><b>${esc(loadText(o))}</b></div>` : (isVendor() ? '' : '<div class="binbox none">No bins or boxes entered yet</div>')}`;
   if(canWrite && isVendor()){
     if(o.status === 'embroidery') h += `<div class="field"><label for="actDate">Date</label><input type="date" id="actDate" value="${today()}"></div>
       <button class="btn primary" data-act="advance" data-id="${esc(id)}">Embroidery complete</button><div class="gap"></div>`;
@@ -515,17 +521,20 @@ function orderSheet(id){
       ST.map(s => `<button class="chip" data-act="setstatus" data-k="${s.k}" data-id="${esc(id)}" aria-pressed="${s.k === o.status}">${esc(s.tab)}</button>`).join('') + `</div>
       <div class="two"><div class="field"><label for="fCust">Customer</label><input id="fCust" data-field="customer" value="${esc(o.customer || '')}" maxlength="80"></div>
       <div class="field"><label for="fNote">Note</label><input id="fNote" data-field="note" value="${esc(o.note || '')}" maxlength="120"></div></div>
-      <div class="field"><label for="fBins">Bins</label><input id="fBins" data-bins="1" value="${esc(binsOf(o).join(', '))}" placeholder="e.g. 33, 7, 35" autocomplete="off" spellcheck="false"></div>
+      <div class="two"><div class="field"><label for="fBins">Bins</label><input id="fBins" data-bins="1" value="${esc(binsOf(o).join(', '))}" placeholder="e.g. 33, 7, 35" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label for="fBoxes">Full case boxes</label><input id="fBoxes" data-boxes="1" type="number" inputmode="numeric" min="0" max="999" value="${boxesOf(o) || ''}" placeholder="How many"></div></div>
       <details><summary>Fix the date for “${esc(ST[idx].tab)}”</summary>
         <div class="field"><input type="date" id="fixDate" data-fix="${esc(o.status)}" value="${esc(isDate(dd[o.status]) ? dd[o.status] : today())}"></div>
       </details>`;
   }
   h += `<div class="lbl">History</div><ul class="log">` +
     (log.length ? log.map(e => {
-      const what = Array.isArray(e.bins) ? (e.bins.length ? 'Bins: ' + e.bins.join(', ') : 'Bins cleared')
+      const isLoad = Array.isArray(e.bins) || typeof e.boxes === 'number';
+      const what = typeof e.boxes === 'number' ? (e.boxes ? 'Boxes: ' + e.boxes : 'Boxes cleared')
+        : Array.isArray(e.bins) ? (e.bins.length ? 'Bins: ' + e.bins.join(', ') : 'Bins cleared')
         : esc((ST[ix(e.s)] || {label: e.s === 'back' ? 'Back, ready to ship' : e.s}).label) + (e.fix ? ' <small>(date fixed)</small>' : '');
-      const day = Array.isArray(e.bins) ? localDay(e.t) : e.d;
-      return `<li><span>${Array.isArray(e.bins) ? esc(what) : what}</span><span>${esc(fmtDate(day))}${e.by ? ' · <b>' + esc(e.by) + '</b>' : ''}</span></li>`;
+      const day = isLoad ? localDay(e.t) : e.d;
+      return `<li><span>${isLoad ? esc(what) : what}</span><span>${esc(fmtDate(day))}${e.by ? ' · <b>' + esc(e.by) + '</b>' : ''}</span></li>`;
     }).join('') : '<li><span>No history yet</span><span></span></li>') + `</ul>`;
   if(isEditor()) h += `<button class="btn danger" data-act="delete" data-id="${esc(id)}">${confirmDel === id ? 'Tap again to delete for good' : 'Delete order'}</button>`;
   return h;
@@ -539,7 +548,8 @@ function addSheet(pre){
     <div class="field"><label for="addStatus">Status</label><select id="addStatus">${ST.map(s => `<option value="${s.k}" ${s.k === st ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></div>
     <div class="field"><label for="addDate">Date it got there</label><input type="date" id="addDate" value="${today()}"></div>
   </div>
-  <div class="field"><label for="addBins">Bins</label><input id="addBins" placeholder="e.g. 33, 7, 35" autocomplete="off" spellcheck="false" value="${esc(pre.bins || '')}"></div>
+  <div class="two"><div class="field"><label for="addBins">Bins</label><input id="addBins" placeholder="e.g. 33, 7, 35" autocomplete="off" spellcheck="false" value="${esc(pre.bins || '')}"></div>
+  <div class="field"><label for="addBoxes">Full case boxes</label><input id="addBoxes" type="number" inputmode="numeric" min="0" max="999" placeholder="How many"></div></div>
   <div class="hint" id="addBinsHint"></div>
   <div class="hint">For orders already at embroidery, pick “At embroidery” and the day they were dropped off.</div>
   <div class="hint" id="addCount"></div>
@@ -567,8 +577,8 @@ function updateAddCount(){
   if(dup) s += ' · ' + dup + ' already in the system (skipped)';
   if(bad) s += ' · ' + bad + ' line' + (bad === 1 ? '' : 's') + ' not recognised';
   $('#addCount').textContent = s;
-  const many = n > 1, bi = $('#addBins');
-  if(bi){ bi.disabled = many; $('#addBinsHint').textContent = many ? 'Bins can only be added here for one order at a time. Add them on each order afterwards.' : ''; }
+  const many = n > 1, bi = $('#addBins'), bx = $('#addBoxes');
+  if(bi){ bi.disabled = many; bx.disabled = many; $('#addBinsHint').textContent = many ? 'Bins and boxes can only be added here for one order at a time. Add them on each order afterwards.' : ''; }
   $('#addGo').disabled = n === 0 || !canWrite;
 }
 function settingsSheet(welcome){
@@ -585,10 +595,10 @@ function settingsSheet(welcome){
 }
 function csv(){
   const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const head = ['Order','Customer','Note','Bins','Status','Status set by','Ready to send','At embroidery','Embroidery complete','Shipped','Days at embroidery'];
+  const head = ['Order','Customer','Note','Bins','Boxes','Status','Status set by','Ready to send','At embroidery','Embroidery complete','Shipped','Days at embroidery'];
   const rows = Object.values(orders).sort((a, b) => a.id.localeCompare(b.id)).map(o => {
     const d = o.d || {}, m = metrics(o);
-    return [o.id, o.customer, o.note, binsOf(o).join(' '), (ST[ix(o.status)] || {}).label, byOf(o), d.ready, d.embroidery, d.done, d.shipped, m.embDays == null ? '' : m.embDays].map(cell).join(',');
+    return [o.id, o.customer, o.note, binsOf(o).join(' '), boxesOf(o) || '', (ST[ix(o.status)] || {}).label, byOf(o), d.ready, d.embroidery, d.done, d.shipped, m.embDays == null ? '' : m.embDays].map(cell).join(',');
   });
   return [head.map(cell).join(',')].concat(rows).join('\n');
 }
@@ -606,7 +616,10 @@ async function doAdd(){
     const ok = await enqueue(async () => {
       const now = new Date().toISOString();
       const rec = {customer: r.customer, note: '', status, d: {[status]: date}, createdAt: now, updatedAt: now, log: [entry(status, date)]};
-      if(fresh.length === 1){ const b = parseBins($('#addBins') ? $('#addBins').value : ''); if(b.length) rec.bins = b; }
+      if(fresh.length === 1){
+        const b = parseBins($('#addBins') ? $('#addBins').value : ''); if(b.length) rec.bins = b;
+        const n = parseBoxes($('#addBoxes') ? $('#addBoxes').value : ''); if(n) rec.boxes = n;
+      }
       await coll.doc(r.id).set(rec);
     }).then(() => true, e => { writeError(e); return false; });
     if(!ok){ failed = true; break; }
@@ -779,6 +792,11 @@ document.addEventListener('change', ev => {
     const o = orders[sheet.id], b = parseBins(t.value);
     t.value = b.join(', ');
     if(o && binsOf(o).join(',') !== b.join(',')) updateFields(sheet.id, {bins: b}).then(ok => { if(ok) toast(b.length ? 'Bins saved' : 'Bins cleared'); });
+  }
+  if(t.dataset && t.dataset.boxes && sheet && sheet.type === 'order' && !isVendor()){
+    const o = orders[sheet.id], n = parseBoxes(t.value);
+    t.value = n || '';
+    if(o && boxesOf(o) !== n) updateFields(sheet.id, {boxes: n}).then(ok => { if(ok) toast(n ? 'Boxes saved' : 'Boxes cleared'); });
   }
   if(t.dataset && t.dataset.fix && sheet && sheet.type === 'order' && isDate(t.value)){
     updateFields(sheet.id, {d: {[t.dataset.fix]: t.value}});

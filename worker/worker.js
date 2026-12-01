@@ -2,7 +2,7 @@
 // Each person signs in with their own code (sent in the X-Team-Code header), stored as a secret:
 //   USER_<NAME>    full access, e.g. USER_CAM
 //   VENDOR_<NAME>  embroidery vendor: can only move an order between At embroidery and Ready for pickup
-//                  (it can see bin numbers but not change them)
+//                  (it can see bins and box counts but not change them)
 // The server stamps who made each change from the code used, so a phone can't fake it.
 // Until any USER_/VENDOR_ secret exists, the old shared TEAM_CODE still works (shown as "Team").
 
@@ -77,6 +77,8 @@ function mergeLog(old, body, name, now) {
   }
   const ob = old && Array.isArray(old.bins) ? old.bins : [], nb = Array.isArray(body.bins) ? body.bins : [];
   if (ob.join(',') !== nb.join(',')) out.push({ s: body.status, d: '', t: now, by: name, bins: nb });
+  const ox = (old && old.boxes) || 0, nx = body.boxes || 0;
+  if (ox !== nx) out.push({ s: body.status, d: '', t: now, by: name, boxes: nx });
   return out.slice(-MAX_LOG);
 }
 
@@ -124,6 +126,7 @@ export default {
       if (!STATUSES.includes(body.status)) return json({ error: 'bad status' }, 400);
       delete body.id;
       if ('bins' in body) body.bins = cleanBins(body.bins);
+      if ('boxes' in body) { const n = parseInt(body.boxes, 10); body.boxes = n > 0 ? Math.min(n, 999) : 0; }
 
       const row = await env.DB.prepare('SELECT data FROM orders WHERE id = ?1').bind(id).first();
       const old = row ? JSON.parse(row.data) : null;
