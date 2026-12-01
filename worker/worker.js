@@ -1,5 +1,9 @@
 // Embroidery Tracker API: Cloudflare Worker + D1.
-// Everything requires the team code in the X-Team-Code header (stored as the TEAM_CODE secret).
+// Each person signs in with their own code (sent in the X-Team-Code header), stored as a secret:
+//   USER_<NAME>    full access, e.g. USER_CAM
+//   VENDOR_<NAME>  embroidery vendor: can only move an order between At embroidery and Ready for pickup
+// The server stamps who made each change from the code used, so a phone can't fake it.
+// Until any USER_/VENDOR_ secret exists, the old shared TEAM_CODE still works (shown as "Team").
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -9,7 +13,9 @@ const CORS = {
   'Access-Control-Max-Age': '86400'
 };
 const STATUSES = ['ready', 'embroidery', 'done', 'back', 'shipped'];
+const VENDOR_STATUSES = ['embroidery', 'done'];
 const MAX_BODY = 20000;
+const MAX_LOG = 200;
 
 const json = (obj, status = 200, extra = {}) =>
   new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...CORS, ...extra } });
@@ -21,6 +27,46 @@ function same(a, b) {
   return r === 0;
 }
 const clean = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const title = s => s.replace(/_/g, ' ').toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
+const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+
+function users(env) {
+  const list = [];
+  for (const [k, v] of Object.entries(env)) {
+    const m = typeof v === 'string' && k.match(/^(USER|VENDOR)_([A-Za-z0-9_]+)$/);
+    if (!m || !clean(v)) continue;
+    list.push({ code: clean(v), name: title(m[2]), role: m[1] === 'VENDOR' ? 'vendor' : 'staff' });
+  }
+  if (!list.length && clean(env.TEAM_CODE)) list.push({ code: clean(env.TEAM_CODE), name: 'Team', role: 'staff' });
+  return list;
+}
+function whoIs(req, env) {
+  const code = clean(req.headers.get('X-Team-Code'));
+  if (!code) return null;
+  let found = null;
+  for (const u of users(env)) if (same(code, u.code) && !found) found = u;
+  return found;
+}
+
+// History is append-only on the server: earlier entries can't be rewritten, and every new
+// entry is stamped with the name of whoever made the change.
+function mergeLog(old, body, name, now) {
+  const prev = old && Array.isArray(old.log) ? old.log : [];
+  const inc = Array.isArray(body.log) ? body.log : [];
+  const out = prev.slice();
+  const d = body.d || {};
+  if (inc.length > prev.length) {
+    for (const e of inc.slice(prev.length)) {
+      const x = e && typeof e === 'object' ? e : {};
+      out.push({ s: String(x.s || body.status), d: isDate(x.d) ? x.d : (isDate(d[body.status]) ? d[body.status] : ''), t: typeof x.t === 'string' ? x.t.slice(0, 40) : now, by: name });
+    }
+  } else if (old && body.status !== old.status) {
+    out.push({ s: body.status, d: isDate(d[body.status]) ? d[body.status] : '', t: now, by: name });
+  } else if (old && isDate(d[body.status]) && d[body.status] !== (old.d || {})[body.status]) {
+    out.push({ s: body.status, d: d[body.status], t: now, by: name, fix: true });
+  }
+  return out.slice(-MAX_LOG);
+}
 
 let ready = false;
 async function ensureSchema(db) {
@@ -36,21 +82,24 @@ export default {
 
     if (url.pathname === '/api/ping') return json({ ok: true });
 
+    const user = whoIs(req, env);
+    if (url.pathname === '/api/me') return user ? json({ name: user.name, role: user.role }) : json({ error: 'unauthorized' }, 401);
+
     const m = url.pathname.match(/^\/api\/orders(?:\/([A-Za-z0-9_-]{1,40}))?$/);
     if (!m) return json({ error: 'not found' }, 404);
-
-    const code = clean(req.headers.get('X-Team-Code'));
-    if (!env.TEAM_CODE || !code || !same(code, clean(env.TEAM_CODE))) return json({ error: 'unauthorized' }, 401);
+    if (!user) return json({ error: 'unauthorized' }, 401);
 
     await ensureSchema(env.DB);
     const id = m[1];
+    const vendor = user.role === 'vendor';
 
     if (req.method === 'GET' && !id) {
       const meta = await env.DB.prepare('SELECT COUNT(*) AS c, COALESCE(MAX(rev), 0) AS m FROM orders').first();
-      const etag = `"${meta.c}-${meta.m}"`;
+      const etag = `"${vendor ? 'v' : 's'}-${meta.c}-${meta.m}"`;
       if ((req.headers.get('If-None-Match') || '').replace(/^W\//, '') === etag) return new Response(null, { status: 304, headers: { ETag: etag, ...CORS } });
       const { results } = await env.DB.prepare('SELECT id, data FROM orders').all();
-      const orders = results.map(r => ({ ...JSON.parse(r.data), id: r.id }));
+      let orders = results.map(r => ({ ...JSON.parse(r.data), id: r.id }));
+      if (vendor) orders = orders.filter(o => VENDOR_STATUSES.includes(o.status));
       return json({ orders }, 200, { ETag: etag });
     }
 
@@ -62,14 +111,37 @@ export default {
       if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'bad body' }, 400);
       if (!STATUSES.includes(body.status)) return json({ error: 'bad status' }, 400);
       delete body.id;
+
+      const row = await env.DB.prepare('SELECT data FROM orders WHERE id = ?1').bind(id).first();
+      const old = row ? JSON.parse(row.data) : null;
+      const now = new Date().toISOString();
+
+      if (vendor) {
+        // Only At embroidery <-> Ready for pickup, on an order that already exists. Nothing else changes.
+        if (!old || !VENDOR_STATUSES.includes(old.status) || !VENDOR_STATUSES.includes(body.status) || old.status === body.status) return json({ error: 'not allowed' }, 403);
+        const d = { ...(old.d || {}) };
+        if (body.status === 'done') {
+          const nd = body.d && body.d.done;
+          if (!isDate(nd)) return json({ error: 'bad date' }, 400);
+          d.done = nd;
+        } else delete d.done;
+        body = { ...old, status: body.status, d, log: [] };
+      }
+
+      const rec = { ...body, log: mergeLog(old, body, user.name, now), updatedAt: now, updatedBy: user.name };
+      rec.createdBy = old ? (old.createdBy || null) : user.name;
+      if (!old && !rec.createdAt) rec.createdAt = now;
+      const data = JSON.stringify(rec);
+      if (data.length > MAX_BODY * 2) return json({ error: 'too large' }, 413);
       await env.DB.prepare(
         'INSERT INTO orders (id, data, rev) VALUES (?1, ?2, (SELECT COALESCE(MAX(rev), 0) + 1 FROM orders)) ' +
         'ON CONFLICT(id) DO UPDATE SET data = excluded.data, rev = excluded.rev'
-      ).bind(id, JSON.stringify(body)).run();
-      return json({ ok: true });
+      ).bind(id, data).run();
+      return json({ ok: true, order: { ...rec, id } });
     }
 
     if (req.method === 'DELETE' && id) {
+      if (vendor) return json({ error: 'not allowed' }, 403);
       await env.DB.prepare('DELETE FROM orders WHERE id = ?1').bind(id).run();
       return json({ ok: true });
     }

@@ -43,6 +43,8 @@ button{cursor:pointer}
 .top{position:sticky;top:0;z-index:20;background:var(--bg);padding:calc(10px + env(safe-area-inset-top)) 14px 0;border-bottom:1px solid var(--line)}
 .row1{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 h1{font-size:18px;margin:0;letter-spacing:-.01em}
+.who{margin-left:auto;margin-right:8px;font-size:13px;color:var(--mute);white-space:nowrap}
+.who b{color:var(--ink,inherit)}
 .iconbtn{width:42px;height:42px;display:inline-flex;align-items:center;justify-content:center;border-radius:12px;border:1px solid var(--line);background:var(--card);flex:none}
 .iconbtn svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .searchrow{display:flex;gap:8px;align-items:center}
@@ -147,6 +149,7 @@ body.scanning #toast{bottom:auto;top:calc(16px + env(safe-area-inset-top))}
 <header class="top">
   <div class="row1">
     <h1>Embroidery Tracker</h1>
+    <span class="who" id="who"></span>
     <button class="iconbtn" data-act="settings" aria-label="Settings">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
     </button>
@@ -186,11 +189,8 @@ const ST = [
   {k:'shipped',   tab:'Shipped',       label:'Shipped',             action:'Shipped',                 empty:'No shipped orders yet.'}
 ];
 const ix = k => ST.findIndex(s => s.k === k);
-const ROLES = [
-  {k:'picker', label:'Order picker', tab:'ready'},
-  {k:'driver', label:'Driver', tab:'ready'},
-  {k:'vendor', label:'Embroidery vendor', tab:'embroidery'}
-];
+// The embroidery login only works with these two lists; everyone else sees all of them.
+const VENDOR_ST = ['embroidery', 'done'];
 
 // ---------- Helpers ----------
 const $ = s => document.querySelector(s);
@@ -252,23 +252,26 @@ function idFromOcr(text){
 }
 
 // ---------- State ----------
-let me = LS.get('et_me', {role:''});
+let me = LS.get('et_me', {});
+if(!me || typeof me !== 'object' || !me.name) me = {};
 try{ localStorage.removeItem('et_quick'); }catch(e){} // old quick-advance setting, feature removed
 let tab = LS.get('et_tab', null);
 let orders = {};
 const API = String((window.ET_CONFIG && window.ET_CONFIG.API) || '').replace(/\/$/, '');
 let teamCode = LS.get('et_code', '');
-let loaded = false, canWrite = true, isEditor = true, slow = false;
+let loaded = false, canWrite = true, slow = false;
+const isVendor = () => me.role === 'vendor';
+const isEditor = () => !isVendor();
+const visible = () => ST.filter(s => !isVendor() || VENDOR_ST.includes(s.k));
+const homeTab = () => isVendor() ? 'embroidery' : 'ready';
 let needCode = !teamCode, codeMsg = '';
 let etag = null, polling = false, writeSeq = 0, fails = 0, cameraFailed = false;
 const cfg = {warn:14, alert:21};
 let q = '', sel = new Set(), selMode = false, sheet = null, confirmDel = null;
 let toastTimer = null, chain = Promise.resolve();
 
-if(!ST.some(s => s.k === tab)){
-  const r = ROLES.find(r => r.k === me.role);
-  tab = r ? r.tab : 'embroidery';
-}
+if(!ST.some(s => s.k === tab)) tab = homeTab();
+function fixTab(){ if(!visible().some(s => s.k === tab)){ tab = homeTab(); LS.set('et_tab', tab); } }
 
 // ---------- Metrics ----------
 function metrics(o){
@@ -306,6 +309,12 @@ function subline(o){
     default: return 'Shipped ' + fmtDate(dd.shipped) + took;
   }
 }
+// Name of whoever moved the order to its current status (from the server-stamped history).
+function byOf(o){
+  const log = o.log || [];
+  for(let i = log.length - 1; i >= 0; i--) if(log[i].s === o.status && log[i].by) return log[i].by;
+  return '';
+}
 function sortKey(o){
   const v = (o.d || {})[o.status];
   return isDate(v) ? dnum(v) : 0;
@@ -319,7 +328,8 @@ function enqueue(fn){
 }
 function writeError(e){
   const c = e && e.code;
-  if(c === 'unauthorized'){ needCode = true; codeMsg = 'That team code didn’t work. Check it and try again.'; render(); if(!sheet || sheet.type !== 'welcome') openSheet({type:'welcome'}); }
+  if(c === 'unauthorized'){ needCode = true; codeMsg = 'That login code didn’t work. Check it and try again.'; render(); if(!sheet || sheet.type !== 'welcome') openSheet({type:'welcome'}); }
+  else if(c === 'forbidden') toast('Your login can’t make that change.', null, 6000);
   else if(c === 'network') toast('No connection. Try again when you’re back online.', null, 6000);
   else toast("Couldn't save. Try again.", null, 6000);
 }
@@ -376,18 +386,20 @@ function toast(msg, undo, ms){
 // ---------- Rendering ----------
 function render(){
   renderTabs(); renderBanner(); renderList(); renderSelBar();
-  $('#fab').style.display = selMode || sheet ? 'none' : 'flex';
+  $('#fab').style.display = selMode || sheet || isVendor() ? 'none' : 'flex';
+  $('#who').innerHTML = me.name && !needCode ? esc(me.name) : '';
   if(sheet && sheet.type === 'order' && !sheetBusy()) renderSheet();
 }
 function renderTabs(){
   const counts = {};
   Object.values(orders).forEach(o => counts[o.status] = (counts[o.status] || 0) + 1);
-  const html = ST.map(s => `<button class="tab" role="tab" data-tab="${s.k}" aria-selected="${!q.trim() && tab === s.k}">${esc(s.tab)}<span class="n">${counts[s.k] || 0}</span></button>`).join('');
+  fixTab();
+  const html = visible().map(s => `<button class="tab" role="tab" data-tab="${s.k}" aria-selected="${!q.trim() && tab === s.k}">${esc(s.tab)}<span class="n">${counts[s.k] || 0}</span></button>`).join('');
   if($('#tabs').dataset.h !== html){ $('#tabs').innerHTML = html; $('#tabs').dataset.h = html; }
 }
 function renderBanner(){
   let h = '';
-  if(needCode) h = '<div class="note">Enter the team code to see the order list.</div>';
+  if(needCode) h = '<div class="note">Enter your login code to see the order list.</div>';
   else if(slow && !loaded) h = '<div class="note">Can’t reach the server yet…</div>';
   else if(slow) h = '<div class="note">Offline. Showing the last list this phone saw. Changes can’t be saved until you’re back online.</div>';
   $('#banner').innerHTML = h;
@@ -400,7 +412,7 @@ function cardHtml(o, showBadge){
     <span class="main">
       <span class="ordno">${esc(o.id)}</span>
       ${meta ? `<span class="cust" style="display:block">${esc(meta)}</span>` : ''}
-      <span class="sub" style="display:block">${esc(subline(o))}</span>
+      <span class="sub" style="display:block">${esc(subline(o))}${byOf(o) ? ' · ' + esc(byOf(o)) : ''}</span>
       ${showBadge ? `<span class="badge s-${esc(o.status)}">${esc((ST[ix(o.status)] || ST[0]).label)}</span>` : ''}
     </span>
     <span class="pill ${p.cls}"><b>${esc(p.big)}</b><span>${esc(p.small)}</span></span>
@@ -424,15 +436,15 @@ function renderList(){
     } else if(items.length){
       sum = `<span><b>${items.length}</b> order${items.length === 1 ? '' : 's'}</span>`;
     }
-    sum += items.length && canWrite && tab !== 'shipped' ? `<button class="linkbtn" data-act="select">${selMode ? 'Cancel' : 'Select'}</button>` : '<span></span>';
+    sum += items.length && canWrite && (isVendor() ? tab === 'embroidery' : tab !== 'shipped') ? `<button class="linkbtn" data-act="select">${selMode ? 'Cancel' : 'Select'}</button>` : '<span></span>';
   }
   $('#summary').innerHTML = sum;
-  if(needCode && !loaded){ $('#list').innerHTML = '<div class="empty">Enter the team code to get started.</div>'; return; }
+  if(needCode && !loaded){ $('#list').innerHTML = '<div class="empty">Enter your login code to get started.</div>'; return; }
   if(!loaded){ $('#list').innerHTML = '<div class="empty">Loading orders…</div>'; return; }
   if(!items.length){
     let msg;
     if(needle) msg = 'No orders match. Press Go to add it as a new order.';
-    else if(!all.length) msg = 'No orders yet.<br>Tap <b>Add</b> to enter the orders that are at embroidery right now.';
+    else if(!all.length && !isVendor()) msg = 'No orders yet.<br>Tap <b>Add</b> to enter the orders that are at embroidery right now.';
     else msg = esc(ST[ix(tab)].empty);
     $('#list').innerHTML = `<div class="empty">${msg}</div>`;
     return;
@@ -475,8 +487,12 @@ function orderSheet(id){
   const log = (o.log || []).slice().reverse();
   let h = `<div class="sh-head"><div><div class="ordno big">${esc(id)}</div><span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
   <div class="bigdur ${p.cls}"><b>${esc(p.big)}</b><span>${esc(p.small)}</span></div>
-  <div class="hint" style="margin-top:-6px;text-align:center">${esc(subline(o))}</div>`;
-  if(canWrite){
+  <div class="hint" style="margin-top:-6px;text-align:center">${esc(subline(o))}${byOf(o) ? ' · by ' + esc(byOf(o)) : ''}</div>`;
+  if(canWrite && isVendor()){
+    if(o.status === 'embroidery') h += `<div class="field"><label for="actDate">Date</label><input type="date" id="actDate" value="${today()}"></div>
+      <button class="btn primary" data-act="advance" data-id="${esc(id)}">Embroidery complete</button><div class="gap"></div>`;
+    else if(o.status === 'done') h += `<button class="btn" data-act="setstatus" data-k="embroidery" data-id="${esc(id)}">Undo: move back to At embroidery</button><div class="gap"></div>`;
+  } else if(canWrite){
     h += `<div class="field"><label for="actDate">Date</label><input type="date" id="actDate" value="${today()}"></div>`;
     if(nxt) h += `<button class="btn primary" data-act="advance" data-id="${esc(id)}">${esc(nxt.action)}</button><div class="gap"></div>`;
     h += `<div class="lbl">Change status manually (uses the date above)</div><div class="chips">` +
@@ -488,8 +504,8 @@ function orderSheet(id){
       </details>`;
   }
   h += `<div class="lbl">History</div><ul class="log">` +
-    (log.length ? log.map(e => `<li><span>${esc((ST[ix(e.s)] || {label:e.s}).label)}</span><span>${esc(fmtDate(e.d))}</span></li>`).join('') : '<li><span>No history yet</span><span></span></li>') + `</ul>`;
-  if(isEditor) h += `<button class="btn danger" data-act="delete" data-id="${esc(id)}">${confirmDel === id ? 'Tap again to delete for good' : 'Delete order'}</button>`;
+    (log.length ? log.map(e => `<li><span>${esc((ST[ix(e.s)] || {label:e.s}).label)}${e.fix ? ' <small>(date fixed)</small>' : ''}</span><span>${esc(fmtDate(e.d))}${e.by ? ' · <b>' + esc(e.by) + '</b>' : ''}</span></li>`).join('') : '<li><span>No history yet</span><span></span></li>') + `</ul>`;
+  if(isEditor()) h += `<button class="btn danger" data-act="delete" data-id="${esc(id)}">${confirmDel === id ? 'Tap again to delete for good' : 'Delete order'}</button>`;
   return h;
 }
 function addSheet(pre){
@@ -530,24 +546,23 @@ function updateAddCount(){
   $('#addGo').disabled = n === 0 || !canWrite;
 }
 function settingsSheet(welcome){
-  const roleOpts = '<option value="">Choose…</option>' + ROLES.map(r => `<option value="${r.k}" ${me.role === r.k ? 'selected' : ''}>${esc(r.label)}</option>`).join('');
   return `<div class="sh-head"><h2>${welcome ? 'Welcome' : 'Settings'}</h2><button class="x" data-act="close" aria-label="Close">×</button></div>
-  ${welcome ? '<div class="hint">Enter the team code you were given, then pick your role so the app opens on the list you use most.</div>' : ''}
+  ${welcome ? '<div class="hint">Enter your own login code. Every change you make is saved with your name.</div>' : ''}
+  ${!welcome && me.name && !needCode ? `<div class="hint">Signed in as <b>${esc(me.name)}</b>. To switch person, enter a different login code.</div>` : ''}
   ${codeMsg ? `<div class="note" style="margin-bottom:12px">${esc(codeMsg)}</div>` : ''}
-  <div class="field"><label for="meCode">Team code</label><input id="meCode" value="${esc(teamCode)}" placeholder="XXXX-XXXX" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="20"></div>
-  <div class="field"><label for="meRole">Your role</label><select id="meRole">${roleOpts}</select></div>
+  <div class="field"><label for="meCode">Login code</label><input id="meCode" value="${esc(teamCode)}" placeholder="Your login code" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="30"></div>
   <button class="btn primary" data-act="saveprofile">${welcome ? 'Start' : 'Save'}</button>
-  ${welcome ? '' : `<div class="gap"></div><div class="gap"></div>
+  ${welcome || isVendor() ? '' : `<div class="gap"></div><div class="gap"></div>
   <div class="lbl">Export</div>
   <button class="btn" data-act="copycsv">Copy all orders as CSV</button>
   <div id="csvOut"></div>`}`;
 }
 function csv(){
   const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const head = ['Order','Customer','Note','Status','Ready','At embroidery','Embroidery complete','Back in warehouse','Shipped','Days at embroidery'];
+  const head = ['Order','Customer','Note','Status','Status set by','Ready','At embroidery','Embroidery complete','Back in warehouse','Shipped','Days at embroidery'];
   const rows = Object.values(orders).sort((a, b) => a.id.localeCompare(b.id)).map(o => {
     const d = o.d || {}, m = metrics(o);
-    return [o.id, o.customer, o.note, (ST[ix(o.status)] || {}).label, d.ready, d.embroidery, d.done, d.back, d.shipped, m.embDays == null ? '' : m.embDays].map(cell).join(',');
+    return [o.id, o.customer, o.note, (ST[ix(o.status)] || {}).label, byOf(o), d.ready, d.embroidery, d.done, d.back, d.shipped, m.embDays == null ? '' : m.embDays].map(cell).join(',');
   });
   return [head.map(cell).join(',')].concat(rows).join('\n');
 }
@@ -579,7 +594,7 @@ function handleScan(id){
   if(o){
     openSheet({type:'order', id});
   } else {
-    if(!canWrite){ toast(id + ' isn’t in the system.'); return; }
+    if(!canWrite || isVendor()){ toast(id + ' isn’t at embroidery.'); return; }
     openSheet({type:'add', prefill:{text:id, status:'ready'}});
   }
 }
@@ -664,7 +679,7 @@ document.addEventListener('click', async ev => {
     case 'scan': openScanner(); break;
     case 'scanclose': closeScanner(); break;
     case 'settings': openSheet({type:'settings'}); break;
-    case 'add': if(!canWrite){ toast('You have view-only access.'); break; } openSheet({type:'add', prefill:{status: tab}}); break;
+    case 'add': if(!canWrite || isVendor()){ toast('You have view-only access.'); break; } openSheet({type:'add', prefill:{status: tab}}); break;
     case 'select': selMode = !selMode; sel.clear(); render(); break;
     case 'selall': {
       const ids = Object.values(orders).filter(o => o.status === tab).map(o => o.id);
@@ -700,17 +715,20 @@ document.addEventListener('click', async ev => {
     case 'addsubmit': doAdd(); break;
     case 'saveprofile': {
       const code = $('#meCode').value.trim();
-      if(!code){ toast('Enter the team code.'); break; }
-      const changedCode = code !== teamCode;
-      me = {role: $('#meRole').value};
-      LS.set('et_me', me);
+      if(!code){ toast('Enter your login code.'); break; }
+      t.disabled = true;
+      const who = await signIn(code);
+      t.disabled = false;
+      if(who === 'network'){ toast('No connection. Try again when you’re back online.', null, 6000); break; }
+      if(!who){ codeMsg = 'That login code didn’t work. Check it and try again.'; renderSheet(); break; }
+      const changed = code !== teamCode || who.name !== me.name;
       teamCode = code; LS.set('et_code', teamCode);
+      me = who; LS.set('et_me', me);
       needCode = false; codeMsg = '';
-      if(changedCode){ etag = null; loaded = false; orders = {}; }
-      setTimeout(() => poll(true), 0);
-      const r = ROLES.find(r => r.k === me.role);
-      if(sheet && sheet.type === 'welcome' && r){ tab = r.tab; LS.set('et_tab', tab); }
-      closeSheet(); break;
+      if(changed){ etag = null; loaded = false; orders = {}; saveCache(); tab = homeTab(); LS.set('et_tab', tab); }
+      closeSheet(); poll(true);
+      toast('Signed in as ' + me.name);
+      break;
     }
     case 'copycsv': {
       const text = csv();
@@ -755,6 +773,7 @@ async function call(method, path, body, headers){
     });
   }catch(e){ const err = new Error('network'); err.code = 'network'; throw err; }
   if(res.status === 401){ const err = new Error('unauthorized'); err.code = 'unauthorized'; throw err; }
+  if(res.status === 403){ const err = new Error('forbidden'); err.code = 'forbidden'; throw err; }
   if(res.status !== 304 && !res.ok){ const err = new Error('http ' + res.status); err.code = 'http'; throw err; }
   return res;
 }
@@ -774,8 +793,9 @@ function mkColl(){
     const path = '/api/orders/' + encodeURIComponent(id);
     const put = async body => {
       writeSeq++;
-      try{ await call('PUT', path, body); }finally{ writeSeq++; }
-      orders = Object.assign({}, orders, {[id]: Object.assign({}, body, {id})});
+      let saved = null;
+      try{ const res = await call('PUT', path, body); saved = (await res.json().catch(() => ({}))).order; }finally{ writeSeq++; }
+      orders = Object.assign({}, orders, {[id]: Object.assign({}, saved || body, {id})});
       etag = null; saveCache(); render();
     };
     return {
@@ -795,6 +815,16 @@ function mkColl(){
     };
   }};
 }
+// Asks the server whose code this is. Returns {name, role}, null for a wrong code, or 'network'.
+async function signIn(code){
+  try{
+    const res = await fetch(API + '/api/me', {headers: {'X-Team-Code': code}});
+    if(res.status === 401) return null;
+    if(!res.ok) return 'network';
+    const j = await res.json();
+    return j && j.name ? {name: String(j.name), role: j.role === 'vendor' ? 'vendor' : 'staff'} : null;
+  }catch(e){ return 'network'; }
+}
 async function poll(force){
   if(polling || needCode || !API) return;
   polling = true;
@@ -813,7 +843,7 @@ async function poll(force){
     }
   }catch(e){
     if(e.code === 'unauthorized'){
-      needCode = true; codeMsg = 'That team code didn’t work. Check it and try again.';
+      needCode = true; codeMsg = 'That login code didn’t work. Check it and try again.';
       if(!sheet || sheet.type !== 'welcome') openSheet({type:'welcome'});
     } else { fails++; if(fails >= 2) slow = true; }
   }finally{
@@ -925,9 +955,15 @@ function init(){
   const cached = LS.get('et_cache', null);
   if(Array.isArray(cached) && cached.length){ cached.forEach(o => { if(o && o.id) orders[o.id] = o; }); loaded = true; }
   render();
-  if(needCode || (!me.role && !LS.get('et_welcomed', false))){
-    LS.set('et_welcomed', true);
+  if(needCode){
     setTimeout(() => { if(!sheet) openSheet({type:'welcome'}); }, 400);
+  } else {
+    signIn(teamCode).then(who => {
+      if(who === 'network') return;
+      if(!who){ needCode = true; codeMsg = 'Sign in with your own login code.'; render(); if(!sheet || sheet.type !== 'welcome') openSheet({type:'welcome'}); return; }
+      if(who.name !== me.name || who.role !== me.role){ me = who; LS.set('et_me', me); etag = null; poll(true); }
+      render();
+    });
   }
   poll(true);
   setInterval(() => { if(!document.hidden) poll(); }, 8000);
