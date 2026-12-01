@@ -31,3 +31,11 @@ The first time it opens, enter the **team code** and pick your role. The camera 
 3. `cd worker && wrangler deploy`
 4. `wrangler secret put TEAM_CODE`
 5. Put the Worker's address in `config.js`.
+
+## Customer names from Sage 300
+
+The Customer on each order is the shipment's bill-to name (`OESHIH.BILNAME`) from Sage. Sage runs on the
+office server, which the app can't reach, so `sage-sync/sage-sync.ps1` runs on an always-on office
+computer every 5 minutes and posts new or changed names to `/api/sage-sync`, using the read-only
+`AccessRO` login. The server checks the `SYNC_KEY` secret. Setup steps are at the top of the script.
+If Sage has no name for an SH number, the Customer can be typed in the app instead.

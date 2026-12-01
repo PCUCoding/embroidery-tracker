@@ -125,6 +125,13 @@ h2{font-size:20px;margin:0 0 6px}
 .field label,.lbl{display:block;font-size:13px;font-weight:650;color:var(--mute);margin:0 0 5px}
 .field input,.field select,.field textarea{width:100%;border-radius:12px;border:1px solid var(--line);background:var(--card);padding:11px 12px;font-size:16px;min-height:46px}
 .field textarea{resize:vertical}
+.ro{border-radius:12px;border:1px dashed var(--line);padding:11px 12px;font-size:16px;min-height:46px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tag{font-size:11.5px;font-weight:700;letter-spacing:.02em;color:var(--mute);border:1px solid var(--line);border-radius:999px;padding:2px 8px}
+.custline{font-size:15px;font-weight:600;margin-top:2px}
+.names{list-style:none;margin:-4px 0 12px;padding:0;font-size:14px}
+.names li{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid var(--line)}
+.names li span:last-child{text-align:right}
+.names .miss{color:var(--mute)}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
 .chip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:8px 12px;font-size:13.5px;font-weight:600}
@@ -506,7 +513,7 @@ function orderSheet(id){
   if(!o) return '<div class="empty">This order was removed.</div><button class="btn" data-act="close">Close</button>';
   const idx = ix(o.status), nxt = ST[idx + 1], p = pill(o), dd = o.d || {};
   const log = (o.log || []).slice().reverse();
-  let h = `<div class="sh-head"><div><div class="ordno big">${esc(id)}</div><span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
+  let h = `<div class="sh-head"><div><div class="ordno big">${esc(id)}</div>${o.customer ? `<div class="custline">${esc(o.customer)}</div>` : ''}<span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
   <div class="bigdur ${p.cls}"><b>${esc(p.big)}</b><span>${esc(p.small)}</span></div>
   <div class="hint" style="margin-top:-6px;text-align:center">${esc(subline(o))}${byOf(o) ? ' · by ' + esc(byOf(o)) : ''}</div>
   ${hasLoad(o) ? `<div class="binbox"><b>${esc(loadText(o))}</b></div>` : (isVendor() ? '' : '<div class="binbox none">No bins or boxes entered yet</div>')}`;
@@ -519,7 +526,9 @@ function orderSheet(id){
     if(nxt) h += `<button class="btn primary" data-act="advance" data-id="${esc(id)}">${esc(nxt.action)}</button><div class="gap"></div>`;
     h += `<div class="lbl">Change status manually (uses the date above)</div><div class="chips">` +
       ST.map(s => `<button class="chip" data-act="setstatus" data-k="${s.k}" data-id="${esc(id)}" aria-pressed="${s.k === o.status}">${esc(s.tab)}</button>`).join('') + `</div>
-      <div class="two"><div class="field"><label for="fCust">Customer</label><input id="fCust" data-field="customer" value="${esc(o.customer || '')}" maxlength="80"></div>
+      <div class="two">${o.fromSage
+        ? `<div class="field"><label>Customer</label><div class="ro">${esc(o.customer)} <span class="tag">from Sage</span></div></div>`
+        : `<div class="field"><label for="fCust">Customer <small>(not in Sage)</small></label><input id="fCust" data-field="customer" value="${esc(o.customer || '')}" maxlength="80"></div>`}
       <div class="field"><label for="fNote">Note</label><input id="fNote" data-field="note" value="${esc(o.note || '')}" maxlength="120"></div></div>
       <div class="two"><div class="field"><label for="fBins">Bins</label><input id="fBins" data-bins="1" value="${esc(binsOf(o).join(', '))}" placeholder="e.g. 12, 24, 7" autocomplete="off" spellcheck="false"></div>
       <div class="field"><label for="fBoxes">Full case boxes</label><input id="fBoxes" data-boxes="1" type="number" inputmode="numeric" min="0" max="999" value="${boxesOf(o) || ''}" placeholder="How many"></div></div>
@@ -542,8 +551,9 @@ function orderSheet(id){
 function addSheet(pre){
   const st = pre.status || 'ready';
   return `<div class="sh-head"><h2>Add orders</h2><button class="x" data-act="close" aria-label="Close">×</button></div>
-  <div class="hint">One order per line. Put the customer after the number if you like, e.g. <b>SH013194 Regina Public Schools</b>.</div>
-  <div class="field"><textarea id="addTxt" rows="5" placeholder="SH013194&#10;SH013195 U of R" autocapitalize="characters" spellcheck="false">${esc(pre.text || '')}</textarea></div>
+  <div class="hint">One order per line. The customer comes from Sage; only type one after the number if Sage doesn't have it.</div>
+  <div class="field"><textarea id="addTxt" rows="5" placeholder="SH013194&#10;SH013195" autocapitalize="characters" spellcheck="false">${esc(pre.text || '')}</textarea></div>
+  <ul class="names" id="addNames"></ul>
   <div class="two">
     <div class="field"><label for="addStatus">Status</label><select id="addStatus">${ST.map(s => `<option value="${s.k}" ${s.k === st ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></div>
     <div class="field"><label for="addDate">Date it got there</label><input type="date" id="addDate" value="${today()}"></div>
@@ -580,6 +590,30 @@ function updateAddCount(){
   const many = n > 1, bi = $('#addBins'), bx = $('#addBoxes');
   if(bi){ bi.disabled = many; bx.disabled = many; $('#addBinsHint').textContent = many ? 'Bins and boxes can only be added here for one order at a time. Add them on each order afterwards.' : ''; }
   $('#addGo').disabled = n === 0 || !canWrite;
+  showAddNames(rows);
+}
+// Sage bill-to names for numbers typed or scanned into Add. '' means looked up and not found.
+const sageNames = {};
+let namesTimer = null;
+function showAddNames(rows){
+  const ul = $('#addNames'); if(!ul) return;
+  const fresh = rows.filter(r => !orders[r.id]).slice(0, 50);
+  ul.innerHTML = fresh.map(r => {
+    const n = sageNames[r.id];
+    const right = n ? esc(n) : n === '' ? `<span class="miss">${r.customer ? esc(r.customer) + ' (typed)' : 'Not in Sage yet'}</span>` : '<span class="miss">Checking Sage…</span>';
+    return `<li><span>${esc(r.id)}</span><span>${right}</span></li>`;
+  }).join('');
+  const missing = fresh.map(r => r.id).filter(id => !(id in sageNames));
+  clearTimeout(namesTimer);
+  if(missing.length && !isVendor()) namesTimer = setTimeout(() => lookupNames(missing), 300);
+}
+async function lookupNames(ids){
+  try{
+    const res = await call('GET', '/api/lookup?ids=' + encodeURIComponent(ids.join(',')));
+    const j = await res.json();
+    ids.forEach(id => { sageNames[id] = (j.names && j.names[id]) || ''; });
+  }catch(e){ ids.forEach(id => { if(!(id in sageNames)) sageNames[id] = ''; }); }
+  if(sheet && sheet.type === 'add') showAddNames(parseLines($('#addTxt') ? $('#addTxt').value : '').rows);
 }
 function settingsSheet(welcome){
   return `<div class="sh-head"><h2>${welcome ? 'Welcome' : 'Settings'}</h2><button class="x" data-act="close" aria-label="Close">×</button></div>
@@ -615,7 +649,7 @@ async function doAdd(){
   for(const r of fresh){
     const ok = await enqueue(async () => {
       const now = new Date().toISOString();
-      const rec = {customer: r.customer, note: '', status, d: {[status]: date}, createdAt: now, updatedAt: now, log: [entry(status, date)]};
+      const rec = {customer: sageNames[r.id] || r.customer, note: '', status, d: {[status]: date}, createdAt: now, updatedAt: now, log: [entry(status, date)]};
       if(fresh.length === 1){
         const b = parseBins($('#addBins') ? $('#addBins').value : ''); if(b.length) rec.bins = b;
         const n = parseBoxes($('#addBoxes') ? $('#addBoxes').value : ''); if(n) rec.boxes = n;

@@ -5,13 +5,15 @@ import worker from './worker.js';
 
 function mkDb() {
   const sql = new DatabaseSync(':memory:');
-  return { prepare(q){ const st = sql.prepare(q.replace(/\?(\d+)/g,'?')); let args=[];
+  const db = { prepare(q){ const st = sql.prepare(q); let args=[];
     const api={ bind(...a){ args=a; return api; },
-      async run(){ st.run(...args); return {success:true}; },
+      async run(){ const r = st.run(...args); return {success:true, meta:{changes: Number(r.changes)}}; },
       async first(){ return st.get(...args) || null; },
-      async all(){ return {results: st.all(...args)}; } }; return api; } };
+      async all(){ return {results: st.all(...args)}; } }; return api; },
+    async batch(stmts){ const out = []; sql.exec('BEGIN'); try { for (const s of stmts) out.push(await s.run()); sql.exec('COMMIT'); } catch (e) { sql.exec('ROLLBACK'); throw e; } return out; } };
+  return db;
 }
-const env = { DB: mkDb(), TEAM_CODE: 'OLDTEAM1', USER_KAREEM: 'kar-111', USER_CAM: 'CAM 222', USER_KALE: 'KALE333', VENDOR_EMBROIDERY: 'emb444' };
+const env = { DB: mkDb(), TEAM_CODE: 'OLDTEAM1', USER_KAREEM: 'kar-111', USER_CAM: 'CAM 222', USER_KALE: 'KALE333', VENDOR_EMBROIDERY: 'emb444', SYNC_KEY: 'sync-secret-123' };
 const KAREEM = 'KAR111', CAM = 'cam-222', KALE = 'KALE333', EMB = 'EMB444';
 const mk = e => (method, path, {code=KAREEM, body, inm}={}) => worker.fetch(new Request('https://x'+path, {method, headers: {...(code!==null?{'X-Team-Code':code}:{}), ...(inm?{'If-None-Match':inm}:{}), 'Content-Type':'application/json'}, body: body?JSON.stringify(body):undefined}), e);
 const call = mk(env);
@@ -112,6 +114,40 @@ o = await one('SH000030');
 r = await call('PUT','/api/orders/SH000030',{code:EMB, body:{...o, status:'done', boxes:9, d:{...o.d, done:'2026-12-04'}}});
 o = await one('SH000030');
 ok('vendor cannot change boxes', r.status===200 && o.status==='done' && o.boxes===2 && !('boxes' in o.log.at(-1)), o);
+
+// Sage bill-to names
+const sync = (rows, key='sync-secret-123') => worker.fetch(new Request('https://x/api/sage-sync', {method:'POST', headers:{'X-Sync-Key':key,'Content-Type':'application/json'}, body: JSON.stringify({rows})}), env);
+r = await sync([{id:'SH000040', name:'Regina Public'}], 'wrong'); ok('sync with wrong key -> 401', r.status===401);
+r = await worker.fetch(new Request('https://x/api/sage-sync', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{"rows":[]}'}), env); ok('sync with no key -> 401', r.status===401);
+r = await call('GET','/api/orders'); let tagBefore = r.headers.get('ETag');
+r = await sync([{id:'sh000040', name:'  Regina   Public Schools '}, {id:'SH000041', name:'U of R'}, {id:'bad id!', name:'x'}]);
+j = await r.json(); ok('sync stores names (bad id skipped)', r.status===200 && j.changed===2, j);
+r = await call('GET','/api/orders',{inm:tagBefore}); ok('new Sage names change the etag', r.status===200);
+let tagAfter = r.headers.get('ETag');
+r = await sync([{id:'SH000040', name:'Regina Public Schools'}]); j = await r.json();
+ok('unchanged name is not rewritten', j.changed===0, j);
+r = await call('GET','/api/orders',{inm:tagAfter}); ok('nothing changed -> 304', r.status===304);
+r = await call('GET','/api/lookup?ids=SH000040,sh000041,SH999999');
+j = await r.json(); ok('lookup returns Sage names', j.names.SH000040==='Regina Public Schools' && j.names.SH000041==='U of R' && !j.names.SH999999, j);
+r = await call('GET','/api/lookup?ids=SH000040',{code:EMB}); ok('vendor cannot use lookup -> 403', r.status===403);
+r = await call('GET','/api/lookup?ids=SH000040',{code:null}); ok('lookup needs a login -> 401', r.status===401);
+r = await call('PUT','/api/orders/SH000040',{code:KALE, body:{status:'ready',customer:'typed name',d:{ready:'2026-12-01'},log:[{s:'ready',d:'2026-12-01'}]}});
+j = await r.json(); ok('save response shows the Sage name as Customer', j.order.customer==='Regina Public Schools' && j.order.fromSage===true, j.order);
+o = await one('SH000040'); ok('list shows the Sage name as Customer', o.customer==='Regina Public Schools' && o.fromSage===true, o);
+r = await call('PUT','/api/orders/SH000042',{code:KALE, body:{status:'ready',customer:'Not In Sage Co',d:{ready:'2026-12-01'},log:[{s:'ready',d:'2026-12-01'}]}});
+o = await one('SH000042'); ok('order not in Sage keeps the typed Customer', o.customer==='Not In Sage Co' && o.fromSage===false, o);
+r = await sync([{id:'SH000042', name:'Now In Sage Ltd'}]);
+o = await one('SH000042'); ok('name arriving later from Sage takes over', o.customer==='Now In Sage Ltd' && o.fromSage===true, o);
+r = await call('PUT','/api/orders/SH000042',{code:CAM, body:{...o, note:'rush'}});
+r = await sync([{id:'SH000042', name:''}]);
+o = await one('SH000042'); ok('if Sage drops the name, the typed Customer comes back', o.customer==='Not In Sage Co' && o.fromSage===false && o.note==='rush', o);
+let many = Array.from({length:1000}, (_, i) => ({id:'SH8' + String(i).padStart(5,'0'), name:'Name ' + i}));
+r = await sync(many); j = await r.json(); ok('1000 names in one post are all stored', r.status===200 && j.changed===1000, j);
+r = await sync(many); j = await r.json(); ok('posting the same 1000 again changes nothing', j.changed===0, j);
+r = await call('GET','/api/lookup?ids=SH800000,SH800999'); j = await r.json(); ok('first and last of the 1000 are there', j.names.SH800000==='Name 0' && j.names.SH800999==='Name 999', j);
+let big = Array.from({length:1001}, (_, i) => ({id:'SH9' + String(i).padStart(5,'0'), name:'X'}));
+r = await sync(big); ok('more than 1000 rows in one post -> 400', r.status===400);
+r = await worker.fetch(new Request('https://x/api/sage-sync', {method:'GET', headers:{'X-Sync-Key':'sync-secret-123'}}), env); ok('sync only accepts POST', r.status===405);
 
 // Validation, CORS, delete
 r = await call('PUT','/api/orders/SH000010',{body:{status:'nope'}}); ok('bad status -> 400', r.status===400);
