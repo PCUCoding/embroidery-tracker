@@ -125,10 +125,6 @@ h2{font-size:20px;margin:0 0 6px}
 .log li span:last-child{color:var(--mute);text-align:right}
 details{margin:0 0 14px}
 summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14px;padding:6px 0}
-.switch{display:flex;align-items:center;gap:10px;padding:12px;border:1px solid var(--line);background:var(--card);border-radius:12px;margin-bottom:12px}
-.switch input{width:22px;height:22px;flex:none}
-.switch div{font-size:14px;line-height:1.35}
-.switch small{display:block;color:var(--mute)}
 .gap{height:10px}
 
 #scan{position:fixed;inset:0;z-index:50;background:#000;display:none;overflow:hidden}
@@ -168,7 +164,7 @@ body.scanning #toast{bottom:auto;top:calc(16px + env(safe-area-inset-top))}
 
 <button class="fab" id="fab" data-act="add"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add</button>
 <div id="selbar"></div>
-<div id="scan" role="dialog" aria-label="Scan SH number"><video id="scanVid" playsinline muted></video><div class="scanframe"></div><div class="scanbar"><div id="scanMsg"></div><button class="btn primary" type="button" data-act="scanclose">Done</button></div></div>
+<div id="scan" role="dialog" aria-label="Scan SH number"><video id="scanVid" playsinline muted></video><div class="scanframe"></div><div class="scanbar"><div id="scanMsg"></div><button class="btn primary" type="button" data-act="scanclose">Close</button></div></div>
 <div id="backdrop"><div id="sheet" role="dialog" aria-modal="true"></div></div>
 <div id="toast"></div>
 
@@ -253,7 +249,7 @@ function idFromOcr(text){
 
 // ---------- State ----------
 let me = LS.get('et_me', {role:''});
-let quick = LS.get('et_quick', false);
+try{ localStorage.removeItem('et_quick'); }catch(e){} // old quick-advance setting, feature removed
 let tab = LS.get('et_tab', null);
 let orders = {};
 const API = String((window.ET_CONFIG && window.ET_CONFIG.API) || '').replace(/\/$/, '');
@@ -353,18 +349,13 @@ function updateFields(id, fields){
 function restore(id, prev){
   return enqueue(async () => { await coll.doc(id).set(prev); }).catch(writeError);
 }
-async function advance(id, date, withUndo){
+async function advance(id, date){
   const o = orders[id];
   if(!o) return;
   const i = ix(o.status);
   if(i >= ST.length - 1) return;
-  const prev = clone(o); delete prev.id;
   const next = ST[i+1];
-  const ok = await setStatus(id, next.k, date);
-  if(ok){
-    if(withUndo) toast(id + ' → ' + next.label, {label:'Undo', fn: () => restore(id, prev)});
-    else toast(id + ' → ' + next.label);
-  }
+  if(await setStatus(id, next.k, date)) toast(id + ' → ' + next.label);
 }
 
 // ---------- Toast ----------
@@ -541,7 +532,6 @@ function settingsSheet(welcome){
   ${codeMsg ? `<div class="note" style="margin-bottom:12px">${esc(codeMsg)}</div>` : ''}
   <div class="field"><label for="meCode">Team code</label><input id="meCode" value="${esc(teamCode)}" placeholder="XXXX-XXXX" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="20"></div>
   <div class="field"><label for="meRole">Your role</label><select id="meRole">${roleOpts}</select></div>
-  <label class="switch"><input type="checkbox" id="meQuick" ${quick ? 'checked' : ''}><div>Quick-advance scans<small>Scanning an order moves it straight to its next status (with Undo).</small></div></label>
   <button class="btn primary" data-act="saveprofile">${welcome ? 'Start' : 'Save'}</button>
   ${welcome ? '' : `<div class="gap"></div><div class="gap"></div>
   <div class="lbl">Export</div>
@@ -583,8 +573,7 @@ async function doAdd(){
 function handleScan(id){
   const o = orders[id];
   if(o){
-    if(quick && canWrite && ix(o.status) < ST.length - 1){ tab = o.status; advance(id, today(), true); }
-    else openSheet({type:'order', id});
+    openSheet({type:'order', id});
   } else {
     if(!canWrite){ toast(id + ' isn’t in the system.'); return; }
     openSheet({type:'add', prefill:{text:id, status:'ready'}});
@@ -691,7 +680,7 @@ document.addEventListener('click', async ev => {
     case 'advance': {
       const d = $('#actDate').value;
       if(!isDate(d)){ toast('Pick a date.'); break; }
-      await advance(id, d, false); break;
+      await advance(id, d); break;
     }
     case 'setstatus': {
       const o = orders[id]; if(!o || o.status === t.dataset.k) break;
@@ -710,8 +699,7 @@ document.addEventListener('click', async ev => {
       if(!code){ toast('Enter the team code.'); break; }
       const changedCode = code !== teamCode;
       me = {role: $('#meRole').value};
-      quick = $('#meQuick').checked;
-      LS.set('et_me', me); LS.set('et_quick', quick);
+      LS.set('et_me', me);
       teamCode = code; LS.set('et_code', teamCode);
       needCode = false; codeMsg = '';
       if(changedCode){ etag = null; loaded = false; orders = {}; }
@@ -915,11 +903,7 @@ function onCode(text){
   if(id === lastScan.id && now - lastScan.t < 3000) return;
   lastScan = {id, t: now};
   try{ navigator.vibrate && navigator.vibrate(60); }catch(e){}
-  const o = orders[id];
-  if(quick && canWrite && o && ix(o.status) < ST.length - 1){
-    setScanMsg(id + ' ✓  keep scanning, or tap Done');
-    handleScan(id);
-  } else { closeScanner(); handleScan(id); }
+  closeScanner(); handleScan(id);
   render();
 }
 function closeScanner(){
