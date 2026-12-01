@@ -80,6 +80,22 @@ r = await call('PUT','/api/orders/SH000001',{code:KAREEM, body:{...o, note:'rush
 o = await one('SH000001');
 ok('editing a note adds no history entry', o.note==='rush' && o.log.at(-1).fix===true && o.updatedBy==='Kareem');
 
+// Bins
+r = await call('PUT','/api/orders/SH000020',{code:KALE, body:{status:'ready',d:{ready:'2026-12-01'},bins:['33',' 7','35','33','bin-12x'],log:[{s:'ready',d:'2026-12-01'}]}});
+o = await one('SH000020');
+ok('bins cleaned (trimmed, no repeats)', JSON.stringify(o.bins)===JSON.stringify(['33','7','35','BIN12X']), o.bins);
+ok('adding with bins logs a bins entry by Kale', o.log.some(e => Array.isArray(e.bins) && e.by==='Kale'), o.log);
+r = await call('PUT','/api/orders/SH000020',{code:CAM, body:{...o, bins:['33','7','36']}});
+o = await one('SH000020');
+ok('Cam changes bins: logged by Cam', JSON.stringify(o.bins)===JSON.stringify(['33','7','36']) && o.log.at(-1).by==='Cam' && o.log.at(-1).bins.join()==='33,7,36', o.log.at(-1));
+r = await call('PUT','/api/orders/SH000020',{code:CAM, body:{...o, status:'embroidery', d:{...o.d, embroidery:'2026-12-02'}, log:o.log.concat([{s:'embroidery',d:'2026-12-02'}])}});
+o = await one('SH000020');
+ok('status change alone adds no bins entry', o.log.at(-1).s==='embroidery' && !o.log.at(-1).bins && o.bins.length===3, o.log.at(-1));
+r = await call('PUT','/api/orders/SH000020',{code:EMB, body:{...o, status:'done', bins:['1'], d:{...o.d, done:'2026-12-05'}}});
+o = await one('SH000020');
+ok('vendor cannot change bins', r.status===200 && o.status==='done' && JSON.stringify(o.bins)===JSON.stringify(['33','7','36']) && !o.log.at(-1).bins, o);
+ok('vendor still sees bins', ((await get(EMB)).find(x => x.id==='SH000020') || {}).bins?.length===3);
+
 // Validation, CORS, delete
 r = await call('PUT','/api/orders/SH000010',{body:{status:'nope'}}); ok('bad status -> 400', r.status===400);
 r = await call('PUT','/api/orders/bad%20id',{body:{status:'ready'}}); ok('bad id -> 404', r.status===404);

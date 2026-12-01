@@ -2,6 +2,7 @@
 // Each person signs in with their own code (sent in the X-Team-Code header), stored as a secret:
 //   USER_<NAME>    full access, e.g. USER_CAM
 //   VENDOR_<NAME>  embroidery vendor: can only move an order between At embroidery and Ready for pickup
+//                  (it can see bin numbers but not change them)
 // The server stamps who made each change from the code used, so a phone can't fake it.
 // Until any USER_/VENDOR_ secret exists, the old shared TEAM_CODE still works (shown as "Team").
 
@@ -29,6 +30,15 @@ function same(a, b) {
 const clean = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const title = s => s.replace(/_/g, ' ').toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
 const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+// Bin numbers: short letters/numbers, no repeats, at most 50.
+function cleanBins(list) {
+  const out = [];
+  for (const x of Array.isArray(list) ? list : []) {
+    const b = clean(x).slice(0, 12);
+    if (b && !out.includes(b)) out.push(b);
+  }
+  return out.slice(0, 50);
+}
 
 function users(env) {
   const list = [];
@@ -65,6 +75,8 @@ function mergeLog(old, body, name, now) {
   } else if (old && isDate(d[body.status]) && d[body.status] !== (old.d || {})[body.status]) {
     out.push({ s: body.status, d: d[body.status], t: now, by: name, fix: true });
   }
+  const ob = old && Array.isArray(old.bins) ? old.bins : [], nb = Array.isArray(body.bins) ? body.bins : [];
+  if (ob.join(',') !== nb.join(',')) out.push({ s: body.status, d: '', t: now, by: name, bins: nb });
   return out.slice(-MAX_LOG);
 }
 
@@ -111,6 +123,7 @@ export default {
       if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'bad body' }, 400);
       if (!STATUSES.includes(body.status)) return json({ error: 'bad status' }, 400);
       delete body.id;
+      if ('bins' in body) body.bins = cleanBins(body.bins);
 
       const row = await env.DB.prepare('SELECT data FROM orders WHERE id = ?1').bind(id).first();
       const old = row ? JSON.parse(row.data) : null;

@@ -74,6 +74,9 @@ h1{font-size:18px;margin:0;letter-spacing:-.01em}
 .ordno.big{font-size:26px}
 .cust{font-size:14px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 .sub{font-size:13px;color:var(--mute);margin-top:3px}
+.bins{display:block;font-size:13.5px;font-weight:600;margin-top:2px}
+.binbox{text-align:center;font-size:16px;margin:0 0 14px;padding:10px;border:1px dashed var(--line);border-radius:12px}
+.binbox.none{color:var(--mute);font-size:14px}
 .badge{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:3px 9px;background:var(--neutral-bg);color:var(--neutral);margin-top:4px}
 .badge.s-embroidery{background:var(--info-bg);color:var(--info)}
 .badge.s-done{background:var(--warn-bg);color:var(--warn)}
@@ -182,10 +185,9 @@ body.scanning #toast{bottom:auto;top:calc(16px + env(safe-area-inset-top))}
 
 // ---------- Status flow ----------
 const ST = [
-  {k:'ready',     tab:'To drop off',   label:'Ready for drop-off',  action:'Mark ready for drop-off', empty:'Nothing is waiting for drop-off.'},
-  {k:'embroidery',tab:'At embroidery', label:'At embroidery',       action:'Dropped at embroidery',   empty:'Nothing is at embroidery right now.'},
-  {k:'done',      tab:'Pick up',       label:'Ready for pickup',    action:'Embroidery complete',     empty:'Nothing is waiting to be picked up.'},
-  {k:'back',      tab:'To ship',       label:'Back, ready to ship', action:'Picked up, back in warehouse', empty:'Nothing is waiting to ship.'},
+  {k:'ready',     tab:'Ready to send',    label:'Ready to send to embroidery', action:'Mark ready to send',        empty:'Nothing is waiting to be sent to embroidery.'},
+  {k:'embroidery',tab:'At embroidery',    label:'At embroidery',               action:'Dropped off at embroidery', empty:'Nothing is at embroidery right now.'},
+  {k:'done',      tab:'Ready for pickup', label:'Done, ready for pickup',      action:'Embroidery complete',       empty:'Nothing is waiting to be picked up.'},
   {k:'shipped',   tab:'Shipped',       label:'Shipped',             action:'Shipped',                 empty:'No shipped orders yet.'}
 ];
 const ix = k => ST.findIndex(s => s.k === k);
@@ -292,9 +294,8 @@ function pill(o){
       const n = m.embDays == null ? 0 : m.embDays;
       return {big: fmtDur(n), small: n >= cfg.warn ? 'at embroidery · overdue' : 'at embroidery', cls: n >= cfg.alert ? 'bad' : n >= cfg.warn ? 'warn' : 'ok'};
     }
-    case 'ready': return {big: fmtDur(m.sinceCur), small:'waiting for drop-off', cls:'neutral'};
+    case 'ready': return {big: fmtDur(m.sinceCur), small:'waiting to be sent', cls:'neutral'};
     case 'done':  return {big: fmtDur(m.sinceCur), small:'waiting for pickup', cls:'info'};
-    case 'back':  return {big: fmtDur(m.sinceCur), small:'in warehouse', cls:'neutral'};
     default:      return {big: fmtDate(dd.shipped) || 'Shipped', small:'shipped', cls:'done'};
   }
 }
@@ -305,10 +306,22 @@ function subline(o){
     case 'ready': return 'Ready since ' + fmtDate(dd.ready);
     case 'embroidery': return 'Dropped off ' + fmtDate(dd.embroidery);
     case 'done': return 'Done ' + fmtDate(dd.done) + took;
-    case 'back': return 'Back ' + fmtDate(dd.back) + took;
     default: return 'Shipped ' + fmtDate(dd.shipped) + took;
   }
 }
+// Bins: typed as "33, 7, 35" (any separator), stored as ['33','7','35'].
+function parseBins(text){
+  const out = [];
+  String(text || '').toUpperCase().split(/[^A-Z0-9]+/).forEach(b => {
+    b = b.slice(0, 12);
+    if(b && b !== 'BIN' && b !== 'BINS' && !out.includes(b)) out.push(b);
+  });
+  return out.slice(0, 50);
+}
+const binsOf = o => Array.isArray(o.bins) ? o.bins : [];
+const binsText = o => { const b = binsOf(o); return b.length ? (b.length === 1 ? '1 bin: ' : b.length + ' bins: ') + b.join(', ') : ''; };
+const localDay = t => { const x = new Date(t); return isNaN(x) ? '' : x.getFullYear() + '-' + pad(x.getMonth()+1) + '-' + pad(x.getDate()); };
+
 // Name of whoever moved the order to its current status (from the server-stamped history).
 function byOf(o){
   const log = o.log || [];
@@ -358,7 +371,7 @@ function updateFields(id, fields){
   return enqueue(async () => {
     if(!coll || !orders[id]) return;
     await coll.doc(id).update(Object.assign({updatedAt:new Date().toISOString()}, fields));
-  }).catch(writeError);
+  }).then(() => true, e => { writeError(e); return false; });
 }
 function restore(id, prev){
   return enqueue(async () => { await coll.doc(id).set(prev); }).catch(writeError);
@@ -412,6 +425,7 @@ function cardHtml(o, showBadge){
     <span class="main">
       <span class="ordno">${esc(o.id)}</span>
       ${meta ? `<span class="cust" style="display:block">${esc(meta)}</span>` : ''}
+      ${binsOf(o).length ? `<span class="bins">${esc(binsText(o))}</span>` : ''}
       <span class="sub" style="display:block">${esc(subline(o))}${byOf(o) ? ' · ' + esc(byOf(o)) : ''}</span>
       ${showBadge ? `<span class="badge s-${esc(o.status)}">${esc((ST[ix(o.status)] || ST[0]).label)}</span>` : ''}
     </span>
@@ -423,7 +437,8 @@ function renderList(){
   const needle = q.trim().toUpperCase();
   let items, sum = '';
   if(needle){
-    items = all.filter(o => o.id.includes(needle) || (o.customer || '').toUpperCase().includes(needle) || (o.note || '').toUpperCase().includes(needle))
+    const binQ = needle.replace(/^BINS?\s*/, '');
+    items = all.filter(o => o.id.includes(needle) || binsOf(o).includes(binQ) || (o.customer || '').toUpperCase().includes(needle) || (o.note || '').toUpperCase().includes(needle))
       .sort((a, b) => ix(a.status) - ix(b.status) || sortKey(a) - sortKey(b));
     sum = `<span><b>${items.length}</b> match${items.length === 1 ? '' : 'es'} for “${esc(q.trim())}”</span><span></span>`;
   } else {
@@ -487,7 +502,8 @@ function orderSheet(id){
   const log = (o.log || []).slice().reverse();
   let h = `<div class="sh-head"><div><div class="ordno big">${esc(id)}</div><span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
   <div class="bigdur ${p.cls}"><b>${esc(p.big)}</b><span>${esc(p.small)}</span></div>
-  <div class="hint" style="margin-top:-6px;text-align:center">${esc(subline(o))}${byOf(o) ? ' · by ' + esc(byOf(o)) : ''}</div>`;
+  <div class="hint" style="margin-top:-6px;text-align:center">${esc(subline(o))}${byOf(o) ? ' · by ' + esc(byOf(o)) : ''}</div>
+  ${binsOf(o).length ? `<div class="binbox"><b>${esc(binsText(o))}</b></div>` : (isVendor() ? '' : '<div class="binbox none">No bins entered yet</div>')}`;
   if(canWrite && isVendor()){
     if(o.status === 'embroidery') h += `<div class="field"><label for="actDate">Date</label><input type="date" id="actDate" value="${today()}"></div>
       <button class="btn primary" data-act="advance" data-id="${esc(id)}">Embroidery complete</button><div class="gap"></div>`;
@@ -499,12 +515,18 @@ function orderSheet(id){
       ST.map(s => `<button class="chip" data-act="setstatus" data-k="${s.k}" data-id="${esc(id)}" aria-pressed="${s.k === o.status}">${esc(s.tab)}</button>`).join('') + `</div>
       <div class="two"><div class="field"><label for="fCust">Customer</label><input id="fCust" data-field="customer" value="${esc(o.customer || '')}" maxlength="80"></div>
       <div class="field"><label for="fNote">Note</label><input id="fNote" data-field="note" value="${esc(o.note || '')}" maxlength="120"></div></div>
+      <div class="field"><label for="fBins">Bins</label><input id="fBins" data-bins="1" value="${esc(binsOf(o).join(', '))}" placeholder="e.g. 33, 7, 35" autocomplete="off" spellcheck="false"></div>
       <details><summary>Fix the date for “${esc(ST[idx].tab)}”</summary>
         <div class="field"><input type="date" id="fixDate" data-fix="${esc(o.status)}" value="${esc(isDate(dd[o.status]) ? dd[o.status] : today())}"></div>
       </details>`;
   }
   h += `<div class="lbl">History</div><ul class="log">` +
-    (log.length ? log.map(e => `<li><span>${esc((ST[ix(e.s)] || {label:e.s}).label)}${e.fix ? ' <small>(date fixed)</small>' : ''}</span><span>${esc(fmtDate(e.d))}${e.by ? ' · <b>' + esc(e.by) + '</b>' : ''}</span></li>`).join('') : '<li><span>No history yet</span><span></span></li>') + `</ul>`;
+    (log.length ? log.map(e => {
+      const what = Array.isArray(e.bins) ? (e.bins.length ? 'Bins: ' + e.bins.join(', ') : 'Bins cleared')
+        : esc((ST[ix(e.s)] || {label: e.s === 'back' ? 'Back, ready to ship' : e.s}).label) + (e.fix ? ' <small>(date fixed)</small>' : '');
+      const day = Array.isArray(e.bins) ? localDay(e.t) : e.d;
+      return `<li><span>${Array.isArray(e.bins) ? esc(what) : what}</span><span>${esc(fmtDate(day))}${e.by ? ' · <b>' + esc(e.by) + '</b>' : ''}</span></li>`;
+    }).join('') : '<li><span>No history yet</span><span></span></li>') + `</ul>`;
   if(isEditor()) h += `<button class="btn danger" data-act="delete" data-id="${esc(id)}">${confirmDel === id ? 'Tap again to delete for good' : 'Delete order'}</button>`;
   return h;
 }
@@ -517,6 +539,8 @@ function addSheet(pre){
     <div class="field"><label for="addStatus">Status</label><select id="addStatus">${ST.map(s => `<option value="${s.k}" ${s.k === st ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></div>
     <div class="field"><label for="addDate">Date it got there</label><input type="date" id="addDate" value="${today()}"></div>
   </div>
+  <div class="field"><label for="addBins">Bins</label><input id="addBins" placeholder="e.g. 33, 7, 35" autocomplete="off" spellcheck="false" value="${esc(pre.bins || '')}"></div>
+  <div class="hint" id="addBinsHint"></div>
   <div class="hint">For orders already at embroidery, pick “At embroidery” and the day they were dropped off.</div>
   <div class="hint" id="addCount"></div>
   <button class="btn primary" data-act="addsubmit" id="addGo">Add orders</button>`;
@@ -543,6 +567,8 @@ function updateAddCount(){
   if(dup) s += ' · ' + dup + ' already in the system (skipped)';
   if(bad) s += ' · ' + bad + ' line' + (bad === 1 ? '' : 's') + ' not recognised';
   $('#addCount').textContent = s;
+  const many = n > 1, bi = $('#addBins');
+  if(bi){ bi.disabled = many; $('#addBinsHint').textContent = many ? 'Bins can only be added here for one order at a time. Add them on each order afterwards.' : ''; }
   $('#addGo').disabled = n === 0 || !canWrite;
 }
 function settingsSheet(welcome){
@@ -559,10 +585,10 @@ function settingsSheet(welcome){
 }
 function csv(){
   const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const head = ['Order','Customer','Note','Status','Status set by','Ready','At embroidery','Embroidery complete','Back in warehouse','Shipped','Days at embroidery'];
+  const head = ['Order','Customer','Note','Bins','Status','Status set by','Ready to send','At embroidery','Embroidery complete','Shipped','Days at embroidery'];
   const rows = Object.values(orders).sort((a, b) => a.id.localeCompare(b.id)).map(o => {
     const d = o.d || {}, m = metrics(o);
-    return [o.id, o.customer, o.note, (ST[ix(o.status)] || {}).label, byOf(o), d.ready, d.embroidery, d.done, d.back, d.shipped, m.embDays == null ? '' : m.embDays].map(cell).join(',');
+    return [o.id, o.customer, o.note, binsOf(o).join(' '), (ST[ix(o.status)] || {}).label, byOf(o), d.ready, d.embroidery, d.done, d.shipped, m.embDays == null ? '' : m.embDays].map(cell).join(',');
   });
   return [head.map(cell).join(',')].concat(rows).join('\n');
 }
@@ -579,7 +605,9 @@ async function doAdd(){
   for(const r of fresh){
     const ok = await enqueue(async () => {
       const now = new Date().toISOString();
-      await coll.doc(r.id).set({customer: r.customer, note: '', status, d: {[status]: date}, createdAt: now, updatedAt: now, log: [entry(status, date)]});
+      const rec = {customer: r.customer, note: '', status, d: {[status]: date}, createdAt: now, updatedAt: now, log: [entry(status, date)]};
+      if(fresh.length === 1){ const b = parseBins($('#addBins') ? $('#addBins').value : ''); if(b.length) rec.bins = b; }
+      await coll.doc(r.id).set(rec);
     }).then(() => true, e => { writeError(e); return false; });
     if(!ok){ failed = true; break; }
     done++;
@@ -746,6 +774,11 @@ document.addEventListener('change', ev => {
     const o = orders[sheet.id];
     const v = t.value.trim();
     if(o && (o[t.dataset.field] || '') !== v) updateFields(sheet.id, {[t.dataset.field]: v});
+  }
+  if(t.dataset && t.dataset.bins && sheet && sheet.type === 'order' && !isVendor()){
+    const o = orders[sheet.id], b = parseBins(t.value);
+    t.value = b.join(', ');
+    if(o && binsOf(o).join(',') !== b.join(',')) updateFields(sheet.id, {bins: b}).then(ok => { if(ok) toast(b.length ? 'Bins saved' : 'Bins cleared'); });
   }
   if(t.dataset && t.dataset.fix && sheet && sheet.type === 'order' && isDate(t.value)){
     updateFields(sheet.id, {d: {[t.dataset.fix]: t.value}});
