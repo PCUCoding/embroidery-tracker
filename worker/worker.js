@@ -10,7 +10,7 @@
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, X-Team-Code, If-None-Match',
   'Access-Control-Expose-Headers': 'ETag',
   'Access-Control-Max-Age': '86400'
@@ -88,7 +88,10 @@ function mergeLog(old, body, name, now) {
 }
 
 // The order as the app sees it: Sage's bill-to name and PO, when there are any, are the Customer and PO.
+// Shipped orders, and earlier uses of a reused SH number (id like SH013194-1), keep the name and PO
+// they shipped with, even if Sage later gives that number to a new shipment.
 function withName(data, id, sage, spo) {
+  if (data.archivedFrom || data.frozen) { sage = null; spo = null; }
   return {
     ...data, id,
     customer: sage || data.customer || '', fromSage: !!sage,
@@ -172,13 +175,44 @@ export default {
       return json({ names, pos });
     }
 
-    const m = url.pathname.match(/^\/api\/orders(?:\/([A-Za-z0-9_-]{1,40}))?$/);
+    const m = url.pathname.match(/^\/api\/orders(?:\/([A-Za-z0-9_-]{1,40})(\/archive)?)?$/);
     if (!m) return json({ error: 'not found' }, 404);
     if (!user) return json({ error: 'unauthorized' }, 401);
 
     await ensureSchema(env.DB);
     const id = m[1];
     const vendor = user.role === 'vendor';
+
+    if (m[2]) {
+      // A shipped order whose SH number is being used again: keep it as SH013194-1 (-2, ...) with its
+      // customer, PO, bins and history frozen, so the number is free for the new shipment.
+      if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+      if (vendor) return json({ error: 'not allowed' }, 403);
+      const row = await env.DB.prepare('SELECT o.data AS data, s.name AS sage, s.po AS spo FROM orders o LEFT JOIN sage_names s ON s.id = o.id WHERE o.id = ?1').bind(id).first();
+      if (!row) return json({ error: 'not found' }, 404);
+      const old = JSON.parse(row.data);
+      if (old.status !== 'shipped' || old.archivedFrom) return json({ error: 'only a shipped order can be kept aside' }, 409);
+      const { results } = await env.DB.prepare("SELECT id FROM orders WHERE id LIKE ?1 || '-%'").bind(id).all();
+      let n = 0;
+      for (const r of results) { const k = parseInt(String(r.id).slice(id.length + 1), 10); if (k > n) n = k; }
+      const newId = `${id}-${n + 1}`;
+      if (newId.length > 40) return json({ error: 'too many' }, 409);
+      const now = new Date().toISOString();
+      const kept = {
+        ...old,
+        customer: old.frozen ? (old.customer || '') : (row.sage || old.customer || ''),
+        po: old.frozen ? (old.po || '') : (row.spo || old.po || ''),
+        archivedFrom: id, archivedAt: now, archivedBy: user.name,
+        log: (Array.isArray(old.log) ? old.log : []).concat([{ s: old.status, d: '', t: now, by: user.name, kept: newId }]).slice(-MAX_LOG),
+        updatedAt: now, updatedBy: user.name
+      };
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO orders (id, data, rev) VALUES (?1, ?2, (SELECT COALESCE(MAX(rev), 0) + 1 FROM orders))').bind(newId, JSON.stringify(kept)),
+        env.DB.prepare('DELETE FROM orders WHERE id = ?1').bind(id),
+        bump(env.DB)
+      ]);
+      return json({ ok: true, id: newId, order: withName(kept, newId, null, null) });
+    }
 
     if (req.method === 'GET' && !id) {
       const meta = await env.DB.prepare("SELECT v FROM meta WHERE k = 'ver'").first();
@@ -217,11 +251,16 @@ export default {
           d.done = nd;
         } else delete d.done;
         body = { ...old, status: body.status, d, log: [] };
-      } else if (old) {
+      } else if (old && !old.frozen) {
         // The app shows Sage's values; don't let them overwrite what was typed before Sage had them.
         if (sage) body.customer = old.customer || '';
         if (spo) body.po = old.po || '';
       }
+      // On shipping, record the customer and PO it shipped with; from then on Sage doesn't change them.
+      if (body.status === 'shipped') {
+        if (!(old && old.frozen)) { body.customer = sage || body.customer || ''; body.po = spo || body.po || ''; }
+        body.frozen = true;
+      } else delete body.frozen;
 
       const rec = { ...body, log: mergeLog(old, body, user.name, now), updatedAt: now, updatedBy: user.name };
       rec.createdBy = old ? (old.createdBy || null) : user.name;

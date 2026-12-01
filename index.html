@@ -279,6 +279,24 @@ let needCode = !teamCode, codeMsg = '';
 let etag = null, polling = false, writeSeq = 0, fails = 0, cameraFailed = false;
 const cfg = {warn:14, alert:21};
 let q = '', sel = new Set(), selMode = false, sheet = null, confirmDel = null;
+// Reused SH numbers: an earlier, shipped use is kept aside as SH013194-1 and shown as "SH013194 (1)".
+let addNew = new Set(), confirmNew = null;
+const dispId = id => String(id).replace(/^(.+)-(\d+)$/, '$1 ($2)');
+const canStartNew = o => !!o && o.status === 'shipped' && !o.archivedFrom;
+function nextKeptId(id){
+  let n = 0;
+  Object.keys(orders).forEach(k => { if(k.indexOf(id + '-') === 0){ const v = parseInt(k.slice(id.length + 1), 10); if(v > n) n = v; } });
+  return id + '-' + (n + 1);
+}
+async function keepAside(id){
+  let j;
+  writeSeq++;
+  try{ const res = await call('POST', '/api/orders/' + encodeURIComponent(id) + '/archive'); j = await res.json(); }finally{ writeSeq++; }
+  const n = Object.assign({}, orders); delete n[id];
+  if(j && j.order) n[j.id] = j.order;
+  orders = n; etag = null; saveCache(); render();
+  return j && j.id;
+}
 let toastTimer = null, chain = Promise.resolve();
 
 if(!ST.some(s => s.k === tab)) tab = homeTab();
@@ -438,7 +456,7 @@ function cardHtml(o, showBadge){
   return `<button class="card ${sel.has(o.id) ? 'sel' : ''}" data-card="${esc(o.id)}">
     ${selMode ? `<span class="check">${sel.has(o.id) ? '✓' : ''}</span>` : ''}
     <span class="main">
-      <span class="ordno">${esc(o.id)}</span>
+      <span class="ordno">${esc(dispId(o.id))}</span>
       ${meta ? `<span class="cust" style="display:block">${esc(meta)}</span>` : ''}
       ${o.po ? `<span class="pocard">PO ${esc(o.po)}</span>` : ''}
       ${hasLoad(o) ? `<span class="bins">${esc(loadText(o))}</span>` : ''}
@@ -500,7 +518,7 @@ function sheetBusy(){
   const a = document.activeElement;
   return a && $('#sheet').contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName);
 }
-function openSheet(s){ sheet = s; confirmDel = null; renderSheet(); $('#backdrop').classList.add('on'); $('#sheet').scrollTop = 0; $('#fab').style.display = 'none'; }
+function openSheet(s){ sheet = s; confirmDel = null; confirmNew = null; if(s && s.type === 'add') addNew = new Set(s.startNew || []); renderSheet(); $('#backdrop').classList.add('on'); $('#sheet').scrollTop = 0; $('#fab').style.display = 'none'; }
 function closeSheet(){ sheet = null; confirmDel = null; $('#backdrop').classList.remove('on'); render(); }
 function renderSheet(){
   const el = $('#sheet');
@@ -516,10 +534,15 @@ function orderSheet(id){
   if(!o) return '<div class="empty">This order was removed.</div><button class="btn" data-act="close">Close</button>';
   const idx = ix(o.status), nxt = ST[idx + 1], p = pill(o), dd = o.d || {};
   const log = (o.log || []).slice().reverse();
-  let h = `<div class="sh-head"><div><div class="ordno big">${esc(id)}</div>${o.customer ? `<div class="custline">${esc(o.customer)}</div>` : ''}${o.po ? `<div class="poline">PO ${esc(o.po)}</div>` : ''}<span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
+  let h = `<div class="sh-head"><div><div class="ordno big">${esc(dispId(id))}</div>${o.customer ? `<div class="custline">${esc(o.customer)}</div>` : ''}${o.po ? `<div class="poline">PO ${esc(o.po)}</div>` : ''}<span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
   <div class="bigdur ${p.cls}"><b>${esc(p.big)}</b><span>${esc(p.small)}</span></div>
   <div class="hint" style="margin-top:-6px;text-align:center">${esc(subline(o))}${byOf(o) ? ' · by ' + esc(byOf(o)) : ''}</div>
   ${hasLoad(o) ? `<div class="binbox"><b>${esc(loadText(o))}</b></div>` : (isVendor() ? '' : '<div class="binbox none">No bins or boxes entered yet</div>')}`;
+  if(o.archivedFrom) h += `<div class="note" style="margin-bottom:14px">An earlier use of ${esc(o.archivedFrom)}, kept aside ${esc(fmtDate(localDay(o.archivedAt)))}${o.archivedBy ? ' by ' + esc(o.archivedBy) : ''}.</div>`;
+  if(canWrite && !isVendor() && canStartNew(o)){
+    h += `<div class="note" style="margin-bottom:8px">Shipped ${esc(fmtDate(dd.shipped))}. If ${esc(id)} is being used again for a new shipment, start a new one. This one stays under Shipped as ${esc(dispId(nextKeptId(id)))}.</div>
+      <button class="btn" data-act="startnew" data-id="${esc(id)}">${confirmNew === id ? 'Tap again to start a new ' + esc(id) : 'Start a new ' + esc(id)}</button><div class="gap"></div>`;
+  }
   if(canWrite && isVendor()){
     if(o.status === 'embroidery') h += `<div class="field"><label for="actDate">Date</label><input type="date" id="actDate" value="${today()}"></div>
       <button class="btn primary" data-act="advance" data-id="${esc(id)}">Embroidery complete</button><div class="gap"></div>`;
@@ -531,10 +554,10 @@ function orderSheet(id){
       ST.map(s => `<button class="chip" data-act="setstatus" data-k="${s.k}" data-id="${esc(id)}" aria-pressed="${s.k === o.status}">${esc(s.tab)}</button>`).join('') + `</div>
       <div class="two">${o.fromSage
         ? `<div class="field"><label>Customer</label><div class="ro">${esc(o.customer)} <span class="tag">from Sage</span></div></div>`
-        : `<div class="field"><label for="fCust">Customer <small>(not in Sage)</small></label><input id="fCust" data-field="customer" value="${esc(o.customer || '')}" maxlength="80"></div>`}
+        : `<div class="field"><label for="fCust">Customer <small>${o.archivedFrom || o.frozen ? '(as shipped)' : '(not in Sage)'}</small></label><input id="fCust" data-field="customer" value="${esc(o.customer || '')}" maxlength="80"></div>`}
       ${o.poFromSage
         ? `<div class="field"><label>PO</label><div class="ro">${esc(o.po)} <span class="tag">from Sage</span></div></div>`
-        : `<div class="field"><label for="fPo">PO <small>(not in Sage)</small></label><input id="fPo" data-field="po" value="${esc(o.po || '')}" maxlength="40" autocomplete="off"></div>`}</div>
+        : `<div class="field"><label for="fPo">PO <small>${o.archivedFrom || o.frozen ? '(as shipped)' : '(not in Sage)'}</small></label><input id="fPo" data-field="po" value="${esc(o.po || '')}" maxlength="40" autocomplete="off"></div>`}</div>
       <div class="field"><label for="fNote">Note</label><input id="fNote" data-field="note" value="${esc(o.note || '')}" maxlength="120"></div>
       <div class="two"><div class="field"><label for="fBins">Bins</label><input id="fBins" data-bins="1" value="${esc(binsOf(o).join(', '))}" placeholder="e.g. 12, 24, 7" autocomplete="off" spellcheck="false"></div>
       <div class="field"><label for="fBoxes">Full case boxes</label><input id="fBoxes" data-boxes="1" type="number" inputmode="numeric" min="0" max="999" value="${boxesOf(o) || ''}" placeholder="How many"></div></div>
@@ -544,8 +567,8 @@ function orderSheet(id){
   }
   h += `<div class="lbl">History</div><ul class="log">` +
     (log.length ? log.map(e => {
-      const isLoad = Array.isArray(e.bins) || typeof e.boxes === 'number';
-      const what = typeof e.boxes === 'number' ? (e.boxes ? 'Boxes: ' + e.boxes : 'Boxes cleared')
+      const isLoad = Array.isArray(e.bins) || typeof e.boxes === 'number' || !!e.kept;
+      const what = e.kept ? 'Kept aside as ' + dispId(e.kept) : typeof e.boxes === 'number' ? (e.boxes ? 'Boxes: ' + e.boxes : 'Boxes cleared')
         : Array.isArray(e.bins) ? (e.bins.length ? 'Bins: ' + e.bins.join(', ') : 'Bins cleared')
         : esc((ST[ix(e.s)] || {label: e.s === 'back' ? 'Back, ready to ship' : e.s}).label) + (e.fix ? ' <small>(date fixed)</small>' : '');
       const day = isLoad ? localDay(e.t) : e.d;
@@ -587,10 +610,12 @@ function parseLines(txt){
 function updateAddCount(){
   const t = $('#addTxt'); if(!t) return;
   const {rows, bad} = parseLines(t.value);
-  const dup = rows.filter(r => orders[r.id]).length;
+  const inRows = new Set(rows.map(r => r.id));
+  [...addNew].forEach(id => { if(!inRows.has(id) || !canStartNew(orders[id])) addNew.delete(id); });
+  const dup = rows.filter(r => orders[r.id] && !addNew.has(r.id)).length;
   const n = rows.length - dup;
   let s = n + ' new order' + (n === 1 ? '' : 's');
-  if(dup) s += ' · ' + dup + ' already in the system (skipped)';
+  if(dup) s += ' · ' + dup + ' already in the tracker (skipped)';
   if(bad) s += ' · ' + bad + ' line' + (bad === 1 ? '' : 's') + ' not recognised';
   $('#addCount').textContent = s;
   const many = n > 1, bi = $('#addBins'), bx = $('#addBoxes');
@@ -603,11 +628,19 @@ const sageNames = {}, sagePos = {};
 let namesTimer = null;
 function showAddNames(rows){
   const ul = $('#addNames'); if(!ul) return;
-  const fresh = rows.filter(r => !orders[r.id]).slice(0, 50);
-  ul.innerHTML = fresh.map(r => {
+  const fresh = rows.filter(r => !orders[r.id] || addNew.has(r.id)).slice(0, 50);
+  ul.innerHTML = rows.slice(0, 50).map(r => {
+    const o = orders[r.id];
+    if(o && !addNew.has(r.id)){
+      const right = canStartNew(o)
+        ? `<span class="miss">Shipped ${esc(fmtDate((o.d || {}).shipped))}</span> <button type="button" class="linkbtn" data-act="addnewtoggle" data-id="${esc(r.id)}">Start a new one</button>`
+        : '<span class="miss">Already in the tracker</span>';
+      return `<li><span>${esc(r.id)}</span><span>${right}</span></li>`;
+    }
     const n = sageNames[r.id];
     const po = sagePos[r.id];
-    const right = n || po ? esc([n, po ? 'PO ' + po : ''].filter(Boolean).join(' · ')) : n === '' ? `<span class="miss">${r.customer ? esc(r.customer) + ' (typed)' : 'Not in Sage yet'}</span>` : '<span class="miss">Checking Sage…</span>';
+    let right = n || po ? esc([n, po ? 'PO ' + po : ''].filter(Boolean).join(' · ')) : n === '' ? `<span class="miss">${r.customer ? esc(r.customer) + ' (typed)' : 'Not in Sage yet'}</span>` : '<span class="miss">Checking Sage…</span>';
+    if(o) right += `<br><span class="miss">New one; the shipped one is kept as ${esc(dispId(nextKeptId(r.id)))}</span> <button type="button" class="linkbtn" data-act="addnewtoggle" data-id="${esc(r.id)}">Undo</button>`;
     return `<li><span>${esc(r.id)}</span><span>${right}</span></li>`;
   }).join('');
   const missing = fresh.map(r => r.id).filter(id => !(id in sageNames));
@@ -649,12 +682,13 @@ async function doAdd(){
   const {rows} = parseLines($('#addTxt').value);
   const status = $('#addStatus').value, date = $('#addDate').value;
   if(!isDate(date)){ toast('Pick a date.'); return; }
-  const fresh = rows.filter(r => !orders[r.id]);
+  const fresh = rows.filter(r => !orders[r.id] || (addNew.has(r.id) && canStartNew(orders[r.id])));
   if(!fresh.length) return;
   $('#addGo').disabled = true; $('#addGo').textContent = 'Adding…';
   let done = 0, failed = false;
   for(const r of fresh){
     const ok = await enqueue(async () => {
+      if(orders[r.id]) await keepAside(r.id);
       const now = new Date().toISOString();
       const rec = {customer: sageNames[r.id] || r.customer, po: sagePos[r.id] || '', note: '', status, d: {[status]: date}, createdAt: now, updatedAt: now, log: [entry(status, date)]};
       if(fresh.length === 1){
@@ -795,6 +829,15 @@ document.addEventListener('click', async ev => {
       await enqueue(() => coll.doc(id).delete()).then(() => { closeSheet(); toast(id + ' deleted'); }, writeError);
       break;
     case 'addsubmit': doAdd(); break;
+    case 'addnewtoggle':
+      if(addNew.has(id)) addNew.delete(id); else if(canStartNew(orders[id])) addNew.add(id);
+      updateAddCount(); break;
+    case 'startnew': {
+      if(confirmNew !== id){ confirmNew = id; renderSheet(); break; }
+      const kept = await enqueue(() => keepAside(id)).catch(e => { writeError(e); return null; });
+      if(kept){ openSheet({type:'add', prefill:{text:id, status:'ready'}}); toast('Kept the shipped one as ' + dispId(kept)); }
+      break;
+    }
     case 'saveprofile': {
       const code = $('#meCode').value.trim();
       if(!code){ toast('Enter your login code.'); break; }

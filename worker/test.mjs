@@ -166,6 +166,34 @@ o = await one('SH000052'); ok('order not in Sage keeps a typed PO', o.po==='MANU
 r = await call('PUT','/api/orders/SH000050',{code:CAM, body:{...(await one('SH000050')), note:'x'}});
 o = await one('SH000050'); ok('saving an order keeps the typed PO underneath the Sage one', o.po==='4500999' && o.note==='x', o);
 
+// Reused SH numbers: keep the shipped one aside
+await sync([{id:'SH000060', name:'First Customer', po:'PO-A'}]);
+await call('PUT','/api/orders/SH000060',{code:KALE, body:{status:'ready',bins:['5'],d:{ready:'2026-11-01'},log:[{s:'ready',d:'2026-11-01'}]}});
+o = await one('SH000060');
+r = await call('POST','/api/orders/SH000060/archive',{code:KAREEM}); ok('cannot keep aside an order that is not shipped -> 409', r.status===409);
+await call('PUT','/api/orders/SH000060',{code:CAM, body:{...o, status:'shipped', d:{...o.d, shipped:'2026-11-30'}, log:o.log.concat([{s:'shipped',d:'2026-11-30'}])}});
+r = await call('POST','/api/orders/SH000060/archive',{code:EMB}); ok('vendor cannot keep aside -> 403', r.status===403);
+r = await call('GET','/api/orders/SH000060/archive'); ok('keep aside needs POST', r.status===405);
+await sync([{id:'SH000060', name:'Second Customer', po:'PO-B'}]);
+o = await one('SH000060'); ok('shipped order keeps the customer and PO it shipped with when Sage changes', o.customer==='First Customer' && o.po==='PO-A' && o.frozen===true, o);
+r = await call('POST','/api/orders/SH000060/archive',{code:KAREEM}); j = await r.json();
+ok('shipped order kept as SH000060-1', r.status===200 && j.id==='SH000060-1', j);
+let kept = await one('SH000060-1');
+ok('kept order has frozen customer and PO, its bins and history', kept && kept.customer==='First Customer' && kept.po==='PO-A' && kept.bins.join()==='5' && kept.log[0].by==='Kale' && kept.log.at(-1).kept==='SH000060-1' && kept.log.at(-1).by==='Kareem' && kept.archivedFrom==='SH000060', kept);
+ok('number is free again', !(await one('SH000060')));
+await sync([{id:'SH000060', name:'Second Customer', po:'PO-B'}]);
+kept = await one('SH000060-1'); ok('new Sage name does not change the kept order', kept.customer==='First Customer' && kept.po==='PO-A', kept);
+await call('PUT','/api/orders/SH000060',{code:KALE, body:{status:'ready',d:{ready:'2026-12-01'},log:[{s:'ready',d:'2026-12-01'}]}});
+o = await one('SH000060'); ok('new order uses the new Sage name', o.customer==='Second Customer' && o.po==='PO-B' && o.log.length===1 && !o.frozen, o);
+r = await call('PUT','/api/orders/SH000050',{code:CAM, body:{...(await one('SH000050')), status:'shipped', d:{shipped:'2026-12-05'}}});
+o = await one('SH000050'); ok('typed PO underneath is replaced by the Sage PO on shipping', o.po==='4500999' && o.frozen, o);
+r = await call('PUT','/api/orders/SH000050',{code:CAM, body:{...o, status:'ready'}});
+o = await one('SH000050'); ok('moving back from Shipped follows Sage again', !o.frozen && o.poFromSage===true, o);
+await call('PUT','/api/orders/SH000060',{code:CAM, body:{...o, status:'shipped', d:{...o.d, shipped:'2026-12-20'}, log:o.log.concat([{s:'shipped',d:'2026-12-20'}])}});
+r = await call('POST','/api/orders/SH000060/archive',{code:CAM}); j = await r.json(); ok('second time becomes SH000060-2', j.id==='SH000060-2', j);
+r = await call('POST','/api/orders/SH000060-1/archive',{code:CAM}); ok('a kept order cannot be kept aside again', r.status===409);
+r = await call('POST','/api/orders/SH999998/archive',{code:CAM}); ok('unknown order -> 404', r.status===404);
+
 // Validation, CORS, delete
 r = await call('PUT','/api/orders/SH000010',{body:{status:'nope'}}); ok('bad status -> 400', r.status===400);
 r = await call('PUT','/api/orders/bad%20id',{body:{status:'ready'}}); ok('bad id -> 404', r.status===404);
