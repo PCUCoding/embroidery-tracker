@@ -105,6 +105,10 @@ h1{font-size:18px;margin:0;letter-spacing:-.01em}
 #backdrop{position:fixed;inset:0;background:rgba(10,12,20,.5);z-index:40;display:none;align-items:flex-end;justify-content:center}
 #backdrop.on{display:flex}
 #sheet{background:var(--bg);width:100%;max-width:560px;max-height:90vh;overflow-y:auto;border-radius:22px 22px 0 0;padding:16px 16px calc(24px + env(safe-area-inset-bottom));-webkit-overflow-scrolling:touch}
+@media (min-width:700px){
+  #backdrop{align-items:center;padding:24px}
+  #sheet{border-radius:22px;max-height:calc(100vh - 48px);padding-bottom:24px;box-shadow:0 20px 60px rgba(0,0,0,.25)}
+}
 .sh-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px}
 .x{width:40px;height:40px;border-radius:12px;border:1px solid var(--line);background:var(--card);font-size:22px;line-height:1}
 .bigdur{border-radius:16px;padding:14px;text-align:center;margin-bottom:14px}
