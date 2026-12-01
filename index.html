@@ -56,6 +56,10 @@ h1{font-size:18px;margin:0;letter-spacing:-.01em}
 .tab .n{min-width:22px;height:22px;border-radius:11px;background:var(--neutral-bg);color:var(--neutral);font-size:12px;display:inline-flex;align-items:center;justify-content:center;padding:0 6px}
 .tab[aria-selected=true]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 .tab[aria-selected=true] .n{background:rgba(255,255,255,.22);color:inherit}
+.tab .n.warn,.tab[aria-selected=true] .n.warn{background:var(--warn-bg);color:var(--warn)}
+.tab .n.bad,.tab[aria-selected=true] .n.bad{background:var(--bad-bg);color:var(--bad)}
+.card.flag-warn{border-color:#e3a008;box-shadow:inset 6px 0 0 #e3a008,var(--shadow)}
+.card.flag-bad{border-color:#d93025;box-shadow:inset 6px 0 0 #d93025,var(--shadow)}
 @media (prefers-color-scheme: dark){.tab[aria-selected=true] .n{background:rgba(0,0,0,.18)}}
 
 #banner{margin:10px 14px 0}
@@ -319,7 +323,7 @@ function pill(o){
   switch(o.status){
     case 'embroidery': {
       const n = m.embDays == null ? 0 : m.embDays;
-      return {big: fmtDur(n), small: n >= cfg.warn ? 'at embroidery · overdue' : 'at embroidery', cls: n >= cfg.alert ? 'bad' : n >= cfg.warn ? 'warn' : 'ok'};
+      return {big: fmtDur(n), small: n >= cfg.alert ? 'at embroidery · 3+ weeks' : n >= cfg.warn ? 'at embroidery · 2+ weeks' : 'at embroidery', cls: n >= cfg.alert ? 'bad' : n >= cfg.warn ? 'warn' : 'ok'};
     }
     case 'ready': return {big: fmtDur(m.sinceCur), small:'waiting to be sent', cls:'neutral'};
     case 'done':  return {big: fmtDur(m.sinceCur), small:'waiting for pickup', cls:'info'};
@@ -440,7 +444,9 @@ function renderTabs(){
   const counts = {};
   Object.values(orders).forEach(o => counts[o.status] = (counts[o.status] || 0) + 1);
   fixTab();
-  const html = visible().map(s => `<button class="tab" role="tab" data-tab="${s.k}" aria-selected="${!q.trim() && tab === s.k}">${esc(s.tab)}<span class="n">${counts[s.k] || 0}</span></button>`).join('');
+  const worst = Math.max(0, ...Object.values(orders).filter(o => o.status === 'embroidery').map(o => metrics(o).embDays || 0));
+  const flag = worst >= cfg.alert ? ' bad' : worst >= cfg.warn ? ' warn' : '';
+  const html = visible().map(s => `<button class="tab" role="tab" data-tab="${s.k}" aria-selected="${!q.trim() && tab === s.k}">${esc(s.tab)}<span class="n${s.k === 'embroidery' ? flag : ''}">${counts[s.k] || 0}</span></button>`).join('');
   if($('#tabs').dataset.h !== html){ $('#tabs').innerHTML = html; $('#tabs').dataset.h = html; }
 }
 function renderBanner(){
@@ -453,7 +459,9 @@ function renderBanner(){
 function cardHtml(o, showBadge){
   const p = pill(o);
   const meta = [o.customer, o.note].filter(Boolean).join(' · ');
-  return `<button class="card ${sel.has(o.id) ? 'sel' : ''}" data-card="${esc(o.id)}">
+  const age = o.status === 'embroidery' ? (metrics(o).embDays || 0) : 0;
+  const edge = age >= cfg.alert ? ' flag-bad' : age >= cfg.warn ? ' flag-warn' : '';
+  return `<button class="card${edge} ${sel.has(o.id) ? 'sel' : ''}" data-card="${esc(o.id)}">
     ${selMode ? `<span class="check">${sel.has(o.id) ? '✓' : ''}</span>` : ''}
     <span class="main">
       <span class="ordno">${esc(dispId(o.id))}</span>
@@ -479,9 +487,10 @@ function renderList(){
     items = all.filter(o => o.status === tab);
     items.sort((a, b) => tab === 'shipped' ? sortKey(b) - sortKey(a) : sortKey(a) - sortKey(b));
     if(tab === 'embroidery' && items.length){
-      const od = items.filter(o => (metrics(o).embDays || 0) >= cfg.warn).length;
-      const oldest = metrics(items[0]).embDays || 0;
-      sum = `<span><b>${items.length}</b> at embroidery · oldest <b>${esc(fmtDur(oldest))}</b>${od ? ` · <b>${od}</b> overdue` : ''}</span>`;
+      const ages = items.map(o => metrics(o).embDays || 0);
+      const red = ages.filter(a => a >= cfg.alert).length, yellow = ages.filter(a => a >= cfg.warn && a < cfg.alert).length;
+      const oldest = Math.max(...ages);
+      sum = `<span><b>${items.length}</b> at embroidery · oldest <b>${esc(fmtDur(oldest))}</b>${red ? ` · <b style="color:var(--bad)">${red}</b> over 3 weeks` : ''}${yellow ? ` · <b style="color:var(--warn)">${yellow}</b> over 2 weeks` : ''}</span>`;
     } else if(items.length){
       sum = `<span><b>${items.length}</b> order${items.length === 1 ? '' : 's'}</span>`;
     }
