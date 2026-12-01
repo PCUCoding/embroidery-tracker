@@ -660,7 +660,7 @@ function settingsSheet(welcome){
   ${welcome ? '<div class="hint">Enter your own login code. Every change you make is saved with your name.</div>' : ''}
   ${!welcome && me.name && !needCode ? `<div class="hint">Signed in as <b>${esc(me.name)}</b>. To switch person, enter a different login code.</div>` : ''}
   ${codeMsg ? `<div class="note" style="margin-bottom:12px">${esc(codeMsg)}</div>` : ''}
-  <div class="field"><label for="meCode">Login code</label><input id="meCode" value="${esc(teamCode)}" placeholder="Your login code" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="30"><div class="hint" style="margin-top:6px">Capital letters don't matter.</div></div>
+  <div class="field"><label for="meCode">Login code</label><input id="meCode" value="${esc(teamCode)}" placeholder="Your login code" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="30"><div class="hint" style="margin-top:6px">Not case sensitive.</div></div>
   <button class="btn primary" data-act="saveprofile">${welcome ? 'Start' : 'Save'}</button>
   ${welcome || isVendor() ? '' : `<div class="gap"></div><div class="gap"></div>
   <div class="lbl">Export</div>
