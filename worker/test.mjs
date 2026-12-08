@@ -194,6 +194,35 @@ r = await call('POST','/api/orders/SH000060/archive',{code:CAM}); j = await r.js
 r = await call('POST','/api/orders/SH000060-1/archive',{code:CAM}); ok('a kept order cannot be kept aside again', r.status===409);
 r = await call('POST','/api/orders/SH999998/archive',{code:CAM}); ok('unknown order -> 404', r.status===404);
 
+// Fix orders
+await sync([{id:'SH000070', name:'Fix Customer', po:'PO-F'}]);
+await call('PUT','/api/orders/SH000070',{code:KALE, body:{status:'done',d:{embroidery:'2026-12-01',done:'2026-12-05'},log:[{s:'done',d:'2026-12-05'}]}});
+const fix = (id, body, code=KAREEM) => call('POST','/api/orders/'+id+'/fix',{code, body});
+r = await fix('SH000070', {what:'x'}); ok('fix needs whose mistake -> 400', r.status===400);
+r = await fix('SH000070', {fault:'Someone'}); ok('fault must be Embroidery or PCU -> 400', r.status===400);
+r = await fix('SH000070', {fault:'PCU'}); ok('fix needs what or instruction sheet -> 400', r.status===400);
+r = await fix('SH000070', {fault:'Embroidery', what:'x'}, EMB); ok('vendor cannot create fixes -> 403', r.status===403);
+r = await fix('SH999997', {fault:'PCU', what:'x'}); ok('fix of unknown order -> 404', r.status===404);
+r = await fix('SH000070', {fault:'Embroidery', what:'  5 polos,  logo crooked ', bins:['4','4','9'], boxes:'1', date:'2026-12-08'});
+j = await r.json();
+ok('creates SH000070-F1 at Ready to send', r.status===200 && j.id==='SH000070-F1' && j.order.status==='ready' && j.order.d.ready==='2026-12-08', j);
+let f1 = await one('SH000070-F1');
+ok('fix copies customer and PO, keeps fields', f1.customer==='Fix Customer' && f1.po==='PO-F' && f1.fixOf==='SH000070' && f1.fixNo===1 && f1.fault==='Embroidery' && f1.fixWhat==='5 polos, logo crooked' && f1.fixSheet===false && f1.bins.join()==='4,9' && f1.boxes===1 && f1.log[0].by==='Kareem' && f1.log[0].fixStart, f1);
+ok('original order untouched', (await one('SH000070')).status==='done');
+r = await fix('SH000070-F1', {fault:'PCU', sheet:true, status:'embroidery', date:'2026-12-09'}); j = await r.json();
+ok('a fix of a fix becomes F2 of the original, can start At embroidery', j.id==='SH000070-F2' && j.order.status==='embroidery' && j.order.fixSheet===true && j.order.fixWhat==='', j);
+r = await call('POST','/api/orders/SH000070-F2/archive',{code:KAREEM}); ok('fix orders cannot be kept aside', r.status===409 || r.status===404);
+let vlist2 = await get(EMB);
+let vf2 = vlist2.find(o => o.id==='SH000070-F2');
+ok('vendor sees the fix At embroidery without whose mistake', vf2 && vf2.fixWhat==='' && vf2.fixSheet===true && !('fault' in vf2), vf2);
+ok('vendor does not see the Ready to send fix', !vlist2.some(o => o.id==='SH000070-F1'));
+r = await call('PUT','/api/orders/SH000070-F2',{code:EMB, body:{...vf2, status:'done', d:{...vf2.d, done:'2026-12-12'}}});
+j = await r.json(); ok('vendor completes a fix; response hides whose mistake', r.status===200 && j.order.status==='done' && !('fault' in j.order), j.order);
+ok('whose mistake still stored', (await one('SH000070-F2')).fault==='PCU');
+f1 = await one('SH000070-F1');
+r = await call('PUT','/api/orders/SH000070-F1',{code:CAM, body:{...f1, fault:'Nobody', fixWhat:'5 polos, logo crooked, see sheet', fixSheet:'yes'}});
+f1 = await one('SH000070-F1'); ok('staff edit: bad fault ignored, text and sheet cleaned', f1.fault==='Embroidery' && f1.fixWhat==='5 polos, logo crooked, see sheet' && f1.fixSheet===false, f1);
+
 // Validation, CORS, delete
 r = await call('PUT','/api/orders/SH000010',{body:{status:'nope'}}); ok('bad status -> 400', r.status===400);
 r = await call('PUT','/api/orders/bad%20id',{body:{status:'ready'}}); ok('bad id -> 404', r.status===404);

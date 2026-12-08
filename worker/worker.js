@@ -22,6 +22,7 @@ const MAX_SYNC_BODY = 400000;
 const MAX_SYNC_ROWS = 1000;
 const MAX_LOG = 200;
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const FAULTS = ['Embroidery', 'PCU'];
 
 const json = (obj, status = 200, extra = {}) =>
   new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...CORS, ...extra } });
@@ -86,6 +87,9 @@ function mergeLog(old, body, name, now) {
   if (ox !== nx) out.push({ s: body.status, d: '', t: now, by: name, boxes: nx });
   return out.slice(-MAX_LOG);
 }
+
+// What the embroidery login may see of an order: everything except whose mistake a fix was.
+function forVendor(o) { const { fault, ...rest } = o; return rest; }
 
 // The order as the app sees it: Sage's bill-to name and PO, when there are any, are the Customer and PO.
 // Shipped orders, and earlier uses of a reused SH number (id like SH013194-1), keep the name and PO
@@ -175,13 +179,53 @@ export default {
       return json({ names, pos });
     }
 
-    const m = url.pathname.match(/^\/api\/orders(?:\/([A-Za-z0-9_-]{1,40})(\/archive)?)?$/);
+    const m = url.pathname.match(/^\/api\/orders(?:\/([A-Za-z0-9_-]{1,40})(\/archive|\/fix)?)?$/);
     if (!m) return json({ error: 'not found' }, 404);
     if (!user) return json({ error: 'unauthorized' }, 401);
 
     await ensureSchema(env.DB);
     const id = m[1];
     const vendor = user.role === 'vendor';
+
+    if (m[2] === '/fix') {
+      // Items sent back to embroidery to be fixed: a new order SH013194-F1 (F2, ...) linked to the
+      // original, starting at Ready to send (or At embroidery), with what needs fixing and whose mistake.
+      if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+      if (vendor) return json({ error: 'not allowed' }, 403);
+      const text = await req.text();
+      if (text.length > MAX_BODY) return json({ error: 'too large' }, 413);
+      let b;
+      try { b = JSON.parse(text) || {}; } catch (e) { return json({ error: 'bad json' }, 400); }
+      const row = await env.DB.prepare('SELECT o.data AS data, s.name AS sage, s.po AS spo FROM orders o LEFT JOIN sage_names s ON s.id = o.id WHERE o.id = ?1').bind(id).first();
+      if (!row) return json({ error: 'not found' }, 404);
+      const parent = withName(JSON.parse(row.data), id, row.sage, row.spo);
+      const root = parent.fixOf || id;
+      if (!FAULTS.includes(b.fault)) return json({ error: 'pick whose mistake it was' }, 400);
+      const what = String(b.what || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+      const sheet = b.sheet === true;
+      if (!what && !sheet) return json({ error: 'say what needs fixing' }, 400);
+      const status = b.status === 'embroidery' ? 'embroidery' : 'ready';
+      const date = isDate(b.date) ? b.date : new Date().toISOString().slice(0, 10);
+      const { results } = await env.DB.prepare("SELECT id FROM orders WHERE id LIKE ?1 || '-F%'").bind(root).all();
+      let n = 0;
+      for (const r of results) { const k = parseInt(String(r.id).slice(root.length + 2), 10); if (k > n) n = k; }
+      const newId = `${root}-F${n + 1}`;
+      if (newId.length > 40) return json({ error: 'too many' }, 409);
+      const now = new Date().toISOString();
+      const rec = {
+        status, customer: parent.customer || '', po: parent.po || '', note: '',
+        fixOf: root, fixNo: n + 1, fault: b.fault, fixWhat: what, fixSheet: sheet,
+        bins: cleanBins(b.bins), boxes: Math.min(Math.max(parseInt(b.boxes, 10) || 0, 0), 999),
+        d: { [status]: date },
+        log: [{ s: status, d: date, t: now, by: user.name, fixStart: true }],
+        createdAt: now, createdBy: user.name, updatedAt: now, updatedBy: user.name
+      };
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO orders (id, data, rev) VALUES (?1, ?2, (SELECT COALESCE(MAX(rev), 0) + 1 FROM orders))').bind(newId, JSON.stringify(rec)),
+        bump(env.DB)
+      ]);
+      return json({ ok: true, id: newId, order: withName(rec, newId, null, null) });
+    }
 
     if (m[2]) {
       // A shipped order whose SH number is being used again: keep it as SH013194-1 (-2, ...) with its
@@ -191,7 +235,7 @@ export default {
       const row = await env.DB.prepare('SELECT o.data AS data, s.name AS sage, s.po AS spo FROM orders o LEFT JOIN sage_names s ON s.id = o.id WHERE o.id = ?1').bind(id).first();
       if (!row) return json({ error: 'not found' }, 404);
       const old = JSON.parse(row.data);
-      if (old.status !== 'shipped' || old.archivedFrom) return json({ error: 'only a shipped order can be kept aside' }, 409);
+      if (old.status !== 'shipped' || old.archivedFrom || old.fixOf) return json({ error: 'only a shipped order can be kept aside' }, 409);
       const { results } = await env.DB.prepare("SELECT id FROM orders WHERE id LIKE ?1 || '-%'").bind(id).all();
       let n = 0;
       for (const r of results) { const k = parseInt(String(r.id).slice(id.length + 1), 10); if (k > n) n = k; }
@@ -220,7 +264,7 @@ export default {
       if ((req.headers.get('If-None-Match') || '').replace(/^W\//, '') === etag) return new Response(null, { status: 304, headers: { ETag: etag, ...CORS } });
       const { results } = await env.DB.prepare('SELECT o.id AS id, o.data AS data, s.name AS sage, s.po AS spo FROM orders o LEFT JOIN sage_names s ON s.id = o.id').all();
       let orders = results.map(r => withName(JSON.parse(r.data), r.id, r.sage, r.spo));
-      if (vendor) orders = orders.filter(o => VENDOR_STATUSES.includes(o.status));
+      if (vendor) orders = orders.filter(o => VENDOR_STATUSES.includes(o.status)).map(forVendor);
       return json({ orders }, 200, { ETag: etag });
     }
 
@@ -232,6 +276,8 @@ export default {
       if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'bad body' }, 400);
       if (!STATUSES.includes(body.status)) return json({ error: 'bad status' }, 400);
       delete body.id; delete body.fromSage; delete body.poFromSage;
+      if ('fixWhat' in body) body.fixWhat = String(body.fixWhat || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+      if ('fixSheet' in body) body.fixSheet = body.fixSheet === true;
       if ('po' in body) body.po = String(body.po || '').trim().slice(0, 40);
       if ('bins' in body) body.bins = cleanBins(body.bins);
       if ('boxes' in body) { const n = parseInt(body.boxes, 10); body.boxes = n > 0 ? Math.min(n, 999) : 0; }
@@ -240,6 +286,7 @@ export default {
       const old = row && row.data ? JSON.parse(row.data) : null;
       const sage = row ? row.sage : null, spo = row ? row.spo : null;
       const now = new Date().toISOString();
+      if ('fault' in body && !FAULTS.includes(body.fault)) { if (old && old.fault) body.fault = old.fault; else delete body.fault; }
 
       if (vendor) {
         // Only At embroidery <-> Ready for pickup, on an order that already exists. Nothing else changes.
@@ -274,7 +321,8 @@ export default {
         ).bind(id, data),
         bump(env.DB)
       ]);
-      return json({ ok: true, order: withName(rec, id, sage, spo) });
+      const out = withName(rec, id, sage, spo);
+      return json({ ok: true, order: vendor ? forVendor(out) : out });
     }
 
     if (req.method === 'DELETE' && id) {

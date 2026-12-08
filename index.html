@@ -79,6 +79,18 @@ h1{font-size:18px;margin:0;letter-spacing:-.01em}
 .cust{font-size:14px;color:var(--ink);overflow-wrap:anywhere;margin-top:1px}
 .notecard{display:block;font-size:13.5px;margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere}
 .notecard b{font-weight:650}
+.fixtag{display:inline-block;margin-left:8px;font-size:11px;font-weight:800;letter-spacing:.06em;padding:2px 7px;border-radius:6px;background:#ea6a0c;color:#fff;vertical-align:3px}
+.fixline{display:block;font-size:13.5px;margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere}
+.fixline b{color:#c2570a}
+.fixbox{border:1px solid #ea6a0c;border-radius:12px;padding:10px 12px;margin:0 0 14px;font-size:14.5px;white-space:pre-wrap;overflow-wrap:anywhere}
+.fixbox .sheetnote{display:block;margin-top:4px;font-weight:650}
+.fixlist{list-style:none;margin:0 0 10px;padding:0}
+.fixlist li{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.radios{display:flex;gap:8px;margin-bottom:12px}
+.radios label{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;border:1px solid var(--line);border-radius:12px;padding:11px;font-weight:600}
+.radios input{width:auto;margin:0}
+.checkline{display:flex;align-items:center;gap:10px;margin:0 0 12px;font-size:15px}
+.checkline input{width:20px;height:20px;margin:0}
 .savebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
 .savebar span{flex:1;min-width:150px}
 .savebar .btn{width:auto;padding:8px 14px;min-height:0}
@@ -293,8 +305,17 @@ let q = '', sel = new Set(), selMode = false, sheet = null, confirmDel = null;
 let addNew = new Set(), confirmNew = null;
 // Edits on the order screen wait for Save. draft holds what's been typed but not saved yet.
 let draft = {}, confirmClose = false;
-const dispId = id => String(id).replace(/^(.+)-(\d+)$/, '$1 ($2)');
-const canStartNew = o => !!o && o.status === 'shipped' && !o.archivedFrom;
+const dispId = id => String(id).replace(/^(.+)-F(\d+)$/, '$1 · Fix $2').replace(/^(.+)-(\d+)$/, '$1 ($2)');
+const canStartNew = o => !!o && o.status === 'shipped' && !o.archivedFrom && !o.fixOf;
+// Fix orders (SH013194-F1 ...) linked to an original order.
+const FAULTS = ['Embroidery', 'PCU'];
+const fixesOf = id => Object.values(orders).filter(x => x.fixOf === id).sort((a, b) => (a.fixNo || 0) - (b.fixNo || 0));
+function fixText(o){
+  const parts = [];
+  if(o.fixWhat) parts.push(o.fixWhat);
+  if(o.fixSheet) parts.push('See attached instruction sheet');
+  return parts.join(' · ');
+}
 function nextKeptId(id){
   let n = 0;
   Object.keys(orders).forEach(k => { if(k.indexOf(id + '-') === 0){ const v = parseInt(k.slice(id.length + 1), 10); if(v > n) n = v; } });
@@ -472,9 +493,11 @@ function cardHtml(o, showBadge){
   return `<button class="card${edge} ${sel.has(o.id) ? 'sel' : ''}" data-card="${esc(o.id)}">
     ${selMode ? `<span class="check">${sel.has(o.id) ? '✓' : ''}</span>` : ''}
     <span class="main">
-      <span class="ordno">${esc(dispId(o.id))}</span>
+      <span class="ordno">${esc(dispId(o.id))}</span>${o.fixOf ? '<span class="fixtag">FIX</span>' : ''}
       ${meta ? `<span class="cust" style="display:block">${esc(meta)}</span>` : ''}
       ${o.po ? `<span class="pocard">PO ${esc(o.po)}</span>` : ''}
+      ${o.fixOf ? `<span class="fixline"><b>Fix:</b> ${esc(fixText(o))}${o.fault && !isVendor() ? ` <span class="miss">(${esc(o.fault)} mistake)</span>` : ''}</span>` : ''}
+      ${!o.fixOf && fixesOf(o.id).some(x => x.status !== 'shipped') ? `<span class="fixline"><b>Fix in progress:</b> ${fixesOf(o.id).filter(x => x.status !== 'shipped').map(x => 'Fix ' + x.fixNo + ' ' + (ST[ix(x.status)] || {tab: x.status}).tab.toLowerCase()).map(esc).join(', ')}</span>` : ''}
       ${o.note ? `<span class="notecard"><b>Notes:</b> ${esc(o.note)}</span>` : ''}
       ${hasLoad(o) ? `<span class="bins">${esc(loadText(o))}</span>` : ''}
       <span class="sub" style="display:block">${esc(subline(o))}${byOf(o) ? ' · ' + esc(byOf(o)) : ''}</span>
@@ -538,7 +561,9 @@ function pendingPatch(){
   const o = sheet && sheet.type === 'order' ? orders[sheet.id] : null;
   const p = {};
   if(!o) return p;
-  ['customer', 'po', 'note'].forEach(k => { if(k in draft && draft[k].trim() !== (o[k] || '')) p[k] = draft[k].trim(); });
+  ['customer', 'po', 'note', 'fixWhat'].forEach(k => { if(k in draft && draft[k].trim() !== (o[k] || '')) p[k] = draft[k].trim(); });
+  if('fault' in draft && FAULTS.includes(draft.fault) && draft.fault !== o.fault) p.fault = draft.fault;
+  if('fixSheet' in draft && !!draft.fixSheet !== !!o.fixSheet) p.fixSheet = !!draft.fixSheet;
   if('bins' in draft){ const b = parseBins(draft.bins); if(b.join(',') !== binsOf(o).join(',')) p.bins = b; }
   if('boxes' in draft){ const n = parseBoxes(draft.boxes); if(n !== boxesOf(o)) p.boxes = n; }
   if('fix' in draft && isDate(draft.fix) && draft.fix !== (o.d || {})[o.status]) p.d = {[o.status]: draft.fix};
@@ -572,6 +597,7 @@ function renderSheet(){
   if(!sheet) return;
   if(sheet.type === 'order') el.innerHTML = orderSheet(sheet.id);
   else if(sheet.type === 'add') el.innerHTML = addSheet(sheet.prefill || {});
+  else if(sheet.type === 'fix') el.innerHTML = fixSheet(sheet.id);
   else if(sheet.type === 'settings') el.innerHTML = settingsSheet(false);
   else if(sheet.type === 'welcome') el.innerHTML = settingsSheet(true);
   if(sheet.type === 'add') updateAddCount();
@@ -582,10 +608,14 @@ function orderSheet(id){
   const idx = ix(o.status), nxt = ST[idx + 1], p = pill(o), dd = o.d || {};
   const log = (o.log || []).slice().reverse();
   let h = (confirmClose && isDirty() ? `<div class="note savebar"><span>You have unsaved changes.</span><button class="btn primary" data-act="savefields">Save</button><button class="btn" data-act="discard">Discard</button></div>` : '') +
-  `<div class="sh-head"><div><div class="ordno big">${esc(dispId(id))}</div>${o.customer ? `<div class="custline">${esc(o.customer)}</div>` : ''}${o.po ? `<div class="poline">PO ${esc(o.po)}</div>` : ''}<span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
+  `<div class="sh-head"><div><div class="ordno big">${esc(dispId(id))}${o.fixOf ? '<span class="fixtag">FIX</span>' : ''}</div>${o.customer ? `<div class="custline">${esc(o.customer)}</div>` : ''}${o.po ? `<div class="poline">PO ${esc(o.po)}</div>` : ''}<span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
   <div class="bigdur ${p.cls}"><b>${esc(p.big)}</b><span>${esc(p.small)}</span></div>
   <div class="hint" style="margin-top:-6px;text-align:center">${esc(subline(o))}${byOf(o) ? ' · by ' + esc(byOf(o)) : ''}</div>
   ${hasLoad(o) ? `<div class="binbox"><b>${esc(loadText(o))}</b></div>` : (isVendor() ? '' : '<div class="binbox none">No bins or boxes entered yet</div>')}`;
+  if(o.fixOf){
+    h += `<div class="fixbox"><b>What needs fixing:</b> ${esc(o.fixWhat || '—')}${o.fixSheet ? '<span class="sheetnote">See attached instruction sheet</span>' : ''}${o.fault && !isVendor() ? `<span class="sheetnote">Whose mistake: ${esc(o.fault)}</span>` : ''}</div>`;
+    if(!isVendor()) h += `<button class="btn" data-act="openorder" data-id="${esc(o.fixOf)}">Open the original order ${esc(o.fixOf)}</button><div class="gap"></div>`;
+  }
   if(o.archivedFrom) h += `<div class="note" style="margin-bottom:14px">An earlier use of ${esc(o.archivedFrom)}, kept aside ${esc(fmtDate(localDay(o.archivedAt)))}${o.archivedBy ? ' by ' + esc(o.archivedBy) : ''}.</div>`;
   if(canWrite && !isVendor() && canStartNew(o)){
     h += `<div class="note" style="margin-bottom:8px">Shipped ${esc(fmtDate(dd.shipped))}. If ${esc(id)} is being used again for a new shipment, start a new one. This one stays under Shipped as ${esc(dispId(nextKeptId(id)))}.</div>
@@ -602,10 +632,13 @@ function orderSheet(id){
       ST.map(s => `<button class="chip" data-act="setstatus" data-k="${s.k}" data-id="${esc(id)}" aria-pressed="${s.k === o.status}">${esc(s.tab)}</button>`).join('') + `</div>
       <div class="two">${o.fromSage
         ? `<div class="field"><label>Customer</label><div class="ro">${esc(o.customer)} <span class="tag">from Sage</span></div></div>`
-        : `<div class="field"><label for="fCust">Customer <small>${o.archivedFrom || o.frozen ? '(as shipped)' : '(not in Sage)'}</small></label><input id="fCust" data-draft="customer" value="${esc(dv('customer', o.customer || ''))}" maxlength="80"></div>`}
+        : `<div class="field"><label for="fCust">Customer <small>${o.archivedFrom || o.frozen ? '(as shipped)' : o.fixOf ? '(from ' + esc(o.fixOf) + ')' : '(not in Sage)'}</small></label><input id="fCust" data-draft="customer" value="${esc(dv('customer', o.customer || ''))}" maxlength="80"></div>`}
       ${o.poFromSage
         ? `<div class="field"><label>PO</label><div class="ro">${esc(o.po)} <span class="tag">from Sage</span></div></div>`
-        : `<div class="field"><label for="fPo">PO <small>${o.archivedFrom || o.frozen ? '(as shipped)' : '(not in Sage)'}</small></label><input id="fPo" data-draft="po" value="${esc(dv('po', o.po || ''))}" maxlength="40" autocomplete="off"></div>`}</div>
+        : `<div class="field"><label for="fPo">PO <small>${o.archivedFrom || o.frozen ? '(as shipped)' : o.fixOf ? '(from ' + esc(o.fixOf) + ')' : '(not in Sage)'}</small></label><input id="fPo" data-draft="po" value="${esc(dv('po', o.po || ''))}" maxlength="40" autocomplete="off"></div>`}</div>
+      ${o.fixOf ? `<div class="lbl">Whose mistake</div><div class="radios">${FAULTS.map(f => `<label><input type="radio" name="fFault" data-draft="fault" value="${f}" ${dv('fault', o.fault) === f ? 'checked' : ''}> ${f}</label>`).join('')}</div>
+      <div class="field"><label for="fFixWhat">What needs fixing</label><textarea id="fFixWhat" data-draft="fixWhat" rows="2" maxlength="300">${esc(dv('fixWhat', o.fixWhat || ''))}</textarea></div>
+      <label class="checkline"><input type="checkbox" data-draft="fixSheet" ${dv('fixSheet', !!o.fixSheet) ? 'checked' : ''}> Instruction sheet attached</label>` : ''}
       <div class="field"><label for="fNote">Notes</label><textarea id="fNote" data-draft="note" rows="2" maxlength="300">${esc(dv('note', o.note || ''))}</textarea></div>
       <div class="two"><div class="field"><label for="fBins">Bins</label><input id="fBins" data-draft="bins" value="${esc(dv('bins', binsOf(o).join(', ')))}" placeholder="e.g. 12, 24, 7" autocomplete="off" spellcheck="false"></div>
       <div class="field"><label for="fBoxes">Full case boxes</label><input id="fBoxes" data-draft="boxes" type="number" inputmode="numeric" min="0" max="999" value="${esc(dv('boxes', boxesOf(o) || ''))}" placeholder="How many"></div></div>
@@ -619,12 +652,35 @@ function orderSheet(id){
       const isLoad = Array.isArray(e.bins) || typeof e.boxes === 'number' || !!e.kept;
       const what = e.kept ? 'Kept aside as ' + dispId(e.kept) : typeof e.boxes === 'number' ? (e.boxes ? 'Boxes: ' + e.boxes : 'Boxes cleared')
         : Array.isArray(e.bins) ? (e.bins.length ? 'Bins: ' + e.bins.join(', ') : 'Bins cleared')
-        : esc((ST[ix(e.s)] || {label: e.s === 'back' ? 'Back, ready to ship' : e.s}).label) + (e.fix ? ' <small>(date fixed)</small>' : '');
+        : (e.fixStart ? 'Sent back for a fix · ' : '') + esc((ST[ix(e.s)] || {label: e.s === 'back' ? 'Back, ready to ship' : e.s}).label) + (e.fix ? ' <small>(date fixed)</small>' : '');
       const day = isLoad ? localDay(e.t) : e.d;
       return `<li><span>${isLoad ? esc(what) : what}</span><span>${esc(fmtDate(day))}${e.by ? ' · <b>' + esc(e.by) + '</b>' : ''}</span></li>`;
     }).join('') : '<li><span>No history yet</span><span></span></li>') + `</ul>`;
+  if(!o.fixOf && !isVendor()){
+    const fx = fixesOf(id);
+    h += `<div class="lbl">Fixes</div>` + (fx.length ? `<ul class="fixlist">${fx.map(x => `<li data-act="openorder" data-id="${esc(x.id)}"><span>Fix ${x.fixNo}${x.fault ? ' · ' + esc(x.fault) : ''}</span><span>${esc((ST[ix(x.status)] || {label: x.status}).label)} · ${esc(pill(x).big)}</span></li>`).join('')}</ul>` : '');
+    if(canWrite && !o.archivedFrom) h += `<button class="btn" data-act="newfix" data-id="${esc(id)}">Send back for a fix</button><div class="gap"></div>`;
+  }
   if(isEditor()) h += `<button class="btn danger" data-act="delete" data-id="${esc(id)}">${confirmDel === id ? 'Tap again to delete for good' : 'Delete order'}</button>`;
   return h;
+}
+function fixSheet(id){
+  const o = orders[id];
+  if(!o) return '<div class="empty">This order was removed.</div><button class="btn" data-act="close">Close</button>';
+  const n = fixesOf(o.fixOf || id).length + 1;
+  return `<div class="sh-head"><h2>Send back for a fix</h2><button class="x" data-act="close" aria-label="Close">×</button></div>
+  <div class="hint">${esc(o.fixOf || id)}${o.customer ? ' · ' + esc(o.customer) : ''}<br>This creates <b>${esc((o.fixOf || id) + ' · Fix ' + n)}</b> and leaves the original as it is.</div>
+  <div class="lbl">Whose mistake</div>
+  <div class="radios">${FAULTS.map(f => `<label><input type="radio" name="nFault" value="${f}"> ${f}</label>`).join('')}</div>
+  <div class="field"><label for="nWhat">What needs fixing</label><textarea id="nWhat" rows="3" maxlength="300" placeholder="e.g. 5 polos, logo crooked on left chest"></textarea></div>
+  <label class="checkline"><input type="checkbox" id="nSheet"> Instruction sheet attached (paper copy goes with the items)</label>
+  <div class="two"><div class="field"><label for="nBins">Bins</label><input id="nBins" placeholder="e.g. 12, 24, 7" autocomplete="off" spellcheck="false"></div>
+  <div class="field"><label for="nBoxes">Full case boxes</label><input id="nBoxes" type="number" inputmode="numeric" min="0" max="999" placeholder="How many"></div></div>
+  <div class="two">
+    <div class="field"><label for="nStatus">Status</label><select id="nStatus"><option value="ready">${esc(ST[0].tab)}</option><option value="embroidery">${esc(ST[1].tab)}</option></select></div>
+    <div class="field"><label for="nDate">Date of new status</label><input type="date" id="nDate" value="${today()}"></div>
+  </div>
+  <button class="btn primary" data-act="fixsubmit" data-id="${esc(id)}">Create fix ${n}</button>`;
 }
 function addSheet(pre){
   const st = pre.status || 'ready';
@@ -718,10 +774,10 @@ function settingsSheet(welcome){
 }
 function csv(){
   const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const head = ['Order','Customer','PO','Note','Bins','Boxes','Status','Status set by','Ready to send','At embroidery','Embroidery complete','Shipped','Days at embroidery'];
+  const head = ['Order','Fix of','Whose mistake','What needs fixing','Instruction sheet','Customer','PO','Note','Bins','Boxes','Status','Status set by','Ready to send','At embroidery','Embroidery complete','Shipped','Days at embroidery'];
   const rows = Object.values(orders).sort((a, b) => a.id.localeCompare(b.id)).map(o => {
     const d = o.d || {}, m = metrics(o);
-    return [o.id, o.customer, o.po, o.note, binsOf(o).join(' '), boxesOf(o) || '', (ST[ix(o.status)] || {}).label, byOf(o), d.ready, d.embroidery, d.done, d.shipped, m.embDays == null ? '' : m.embDays].map(cell).join(',');
+    return [o.id, o.fixOf || '', o.fault || '', o.fixWhat || '', o.fixOf ? (o.fixSheet ? 'Yes' : 'No') : '', o.customer, o.po, o.note, binsOf(o).join(' '), boxesOf(o) || '', (ST[ix(o.status)] || {}).label, byOf(o), d.ready, d.embroidery, d.done, d.shipped, m.embDays == null ? '' : m.embDays].map(cell).join(',');
   });
   return [head.map(cell).join(',')].concat(rows).join('\n');
 }
@@ -841,6 +897,34 @@ document.addEventListener('click', async ev => {
   const a = t.dataset.act, id = t.dataset.id;
   switch(a){
     case 'close': requestClose(); break;
+    case 'openorder': if(orders[id]) openSheet({type:'order', id}); break;
+    case 'newfix':
+      if(isDirty() && !(await saveDraft())) break;
+      openSheet({type:'fix', id}); break;
+    case 'fixsubmit': {
+      const fault = (document.querySelector('input[name="nFault"]:checked') || {}).value;
+      const what = $('#nWhat').value.trim(), sheetOn = $('#nSheet').checked;
+      if(!fault){ toast('Pick whose mistake it was.'); break; }
+      if(!what && !sheetOn){ toast('Say what needs fixing, or tick Instruction sheet attached.'); break; }
+      const date = $('#nDate').value;
+      if(!isDate(date)){ toast('Pick a date.'); break; }
+      t.disabled = true;
+      const body = {fault, what, sheet: sheetOn, bins: parseBins($('#nBins').value), boxes: parseBoxes($('#nBoxes').value), status: $('#nStatus').value, date};
+      let j = null;
+      try{
+        writeSeq++;
+        const res = await call('POST', '/api/orders/' + encodeURIComponent(id) + '/fix', body);
+        j = await res.json();
+      }catch(e){ writeError(e); }finally{ writeSeq++; }
+      t.disabled = false;
+      if(j && j.order){
+        orders = Object.assign({}, orders, {[j.id]: j.order}); etag = null; saveCache();
+        tab = j.order.status; LS.set('et_tab', tab);
+        openSheet({type:'order', id: j.id}); render();
+        toast(dispId(j.id) + ' created');
+      }
+      break;
+    }
     case 'discard': closeSheet(); break;
     case 'savefields': {
       const closing = confirmClose;
@@ -925,7 +1009,7 @@ document.addEventListener('click', async ev => {
 });
 function onDraftInput(ev){
   const t = ev.target;
-  if(t.dataset && t.dataset.draft && sheet && sheet.type === 'order' && !isVendor()){ draft[t.dataset.draft] = t.value; updateSaveBtn(); }
+  if(t.dataset && t.dataset.draft && sheet && sheet.type === 'order' && !isVendor()){ draft[t.dataset.draft] = t.type === 'checkbox' ? t.checked : t.value; updateSaveBtn(); }
 }
 document.addEventListener('change', onDraftInput);
 document.addEventListener('input', ev => {
