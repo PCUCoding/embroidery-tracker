@@ -594,7 +594,7 @@ function addSheet(pre){
   <ul class="names" id="addNames"></ul>
   <div class="two">
     <div class="field"><label for="addStatus">Status</label><select id="addStatus">${ST.map(s => `<option value="${s.k}" ${s.k === st ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></div>
-    <div class="field"><label for="addDate">Date it got there</label><input type="date" id="addDate" value="${today()}"></div>
+    <div class="field"><label for="addDate">Date of new status</label><input type="date" id="addDate" value="${today()}"></div>
   </div>
   <div class="two"><div class="field"><label for="addBins">Bins</label><input id="addBins" placeholder="e.g. 12, 24, 7" autocomplete="off" spellcheck="false" value="${esc(pre.bins || '')}"></div>
   <div class="field"><label for="addBoxes">Full case boxes</label><input id="addBoxes" type="number" inputmode="numeric" min="0" max="999" placeholder="How many"></div></div>
