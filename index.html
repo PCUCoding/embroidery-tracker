@@ -70,13 +70,19 @@ h1{font-size:18px;margin:0;letter-spacing:-.01em}
 .summary b{color:var(--ink)}
 .linkbtn{background:none;border:0;color:var(--accent);font-weight:600;padding:6px 2px;font-size:14px}
 
-#list{padding:0 14px;display:grid;gap:10px}
+#list{padding:0 14px;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 .card{display:flex;gap:12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:13px 14px;box-shadow:var(--shadow);text-align:left;width:100%}
 .card.sel{outline:2px solid var(--accent);outline-offset:-2px}
 .card .main{flex:1;min-width:0}
 .ordno{font-weight:750;font-size:18px;letter-spacing:.01em;font-variant-numeric:tabular-nums}
 .ordno.big{font-size:26px}
-.cust{font-size:14px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.cust{font-size:14px;color:var(--ink);overflow-wrap:anywhere;margin-top:1px}
+.notecard{display:block;font-size:13.5px;margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere}
+.notecard b{font-weight:650}
+.savebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.savebar span{flex:1;min-width:150px}
+.savebar .btn{width:auto;padding:8px 14px;min-height:0}
+.field textarea#fNote{min-height:64px}
 .sub{font-size:13px;color:var(--mute);margin-top:3px}
 .bins{display:block;font-size:13.5px;font-weight:600;margin-top:2px}
 .binbox{text-align:center;font-size:16px;margin:0 0 14px;padding:10px;border:1px dashed var(--line);border-radius:12px}
@@ -285,6 +291,8 @@ const cfg = {warn:14, alert:21};
 let q = '', sel = new Set(), selMode = false, sheet = null, confirmDel = null;
 // Reused SH numbers: an earlier, shipped use is kept aside as SH013194-1 and shown as "SH013194 (1)".
 let addNew = new Set(), confirmNew = null;
+// Edits on the order screen wait for Save. draft holds what's been typed but not saved yet.
+let draft = {}, confirmClose = false;
 const dispId = id => String(id).replace(/^(.+)-(\d+)$/, '$1 ($2)');
 const canStartNew = o => !!o && o.status === 'shipped' && !o.archivedFrom;
 function nextKeptId(id){
@@ -458,7 +466,7 @@ function renderBanner(){
 }
 function cardHtml(o, showBadge){
   const p = pill(o);
-  const meta = [o.customer, o.note].filter(Boolean).join(' · ');
+  const meta = o.customer || '';
   const age = o.status === 'embroidery' ? (metrics(o).embDays || 0) : 0;
   const edge = age >= cfg.alert ? ' flag-bad' : age >= cfg.warn ? ' flag-warn' : '';
   return `<button class="card${edge} ${sel.has(o.id) ? 'sel' : ''}" data-card="${esc(o.id)}">
@@ -467,6 +475,7 @@ function cardHtml(o, showBadge){
       <span class="ordno">${esc(dispId(o.id))}</span>
       ${meta ? `<span class="cust" style="display:block">${esc(meta)}</span>` : ''}
       ${o.po ? `<span class="pocard">PO ${esc(o.po)}</span>` : ''}
+      ${o.note ? `<span class="notecard"><b>Notes:</b> ${esc(o.note)}</span>` : ''}
       ${hasLoad(o) ? `<span class="bins">${esc(loadText(o))}</span>` : ''}
       <span class="sub" style="display:block">${esc(subline(o))}${byOf(o) ? ' · ' + esc(byOf(o)) : ''}</span>
       ${showBadge ? `<span class="badge s-${esc(o.status)}">${esc((ST[ix(o.status)] || ST[0]).label)}</span>` : ''}
@@ -523,12 +532,41 @@ function renderSelBar(){
 }
 
 // ---------- Sheets ----------
+// Draft value for an order-screen field, or the saved value when nothing's been typed.
+function dv(k, saved){ return k in draft ? draft[k] : saved; }
+function pendingPatch(){
+  const o = sheet && sheet.type === 'order' ? orders[sheet.id] : null;
+  const p = {};
+  if(!o) return p;
+  ['customer', 'po', 'note'].forEach(k => { if(k in draft && draft[k].trim() !== (o[k] || '')) p[k] = draft[k].trim(); });
+  if('bins' in draft){ const b = parseBins(draft.bins); if(b.join(',') !== binsOf(o).join(',')) p.bins = b; }
+  if('boxes' in draft){ const n = parseBoxes(draft.boxes); if(n !== boxesOf(o)) p.boxes = n; }
+  if('fix' in draft && isDate(draft.fix) && draft.fix !== (o.d || {})[o.status]) p.d = {[o.status]: draft.fix};
+  return p;
+}
+const isDirty = () => Object.keys(pendingPatch()).length > 0;
+function updateSaveBtn(){
+  const b = $('#saveBtn'); if(!b) return;
+  const d = isDirty();
+  b.disabled = !d; b.classList.toggle('primary', d); b.textContent = d ? 'Save changes' : 'No changes to save';
+}
+async function saveDraft(){
+  const p = pendingPatch();
+  if(!Object.keys(p).length){ draft = {}; return true; }
+  const ok = await updateFields(sheet.id, p);
+  if(ok){ draft = {}; toast('Saved'); }
+  return ok;
+}
+function requestClose(){
+  if(sheet && sheet.type === 'order' && isDirty() && !confirmClose){ confirmClose = true; renderSheet(); $('#sheet').scrollTop = 0; return; }
+  closeSheet();
+}
 function sheetBusy(){
   const a = document.activeElement;
   return a && $('#sheet').contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName);
 }
-function openSheet(s){ sheet = s; confirmDel = null; confirmNew = null; if(s && s.type === 'add') addNew = new Set(s.startNew || []); renderSheet(); $('#backdrop').classList.add('on'); $('#sheet').scrollTop = 0; $('#fab').style.display = 'none'; }
-function closeSheet(){ sheet = null; confirmDel = null; $('#backdrop').classList.remove('on'); render(); }
+function openSheet(s){ sheet = s; confirmDel = null; confirmNew = null; draft = {}; confirmClose = false; if(s && s.type === 'add') addNew = new Set(s.startNew || []); renderSheet(); $('#backdrop').classList.add('on'); $('#sheet').scrollTop = 0; $('#fab').style.display = 'none'; }
+function closeSheet(){ sheet = null; confirmDel = null; draft = {}; confirmClose = false; $('#backdrop').classList.remove('on'); render(); }
 function renderSheet(){
   const el = $('#sheet');
   if(!sheet) return;
@@ -543,7 +581,8 @@ function orderSheet(id){
   if(!o) return '<div class="empty">This order was removed.</div><button class="btn" data-act="close">Close</button>';
   const idx = ix(o.status), nxt = ST[idx + 1], p = pill(o), dd = o.d || {};
   const log = (o.log || []).slice().reverse();
-  let h = `<div class="sh-head"><div><div class="ordno big">${esc(dispId(id))}</div>${o.customer ? `<div class="custline">${esc(o.customer)}</div>` : ''}${o.po ? `<div class="poline">PO ${esc(o.po)}</div>` : ''}<span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
+  let h = (confirmClose && isDirty() ? `<div class="note savebar"><span>You have unsaved changes.</span><button class="btn primary" data-act="savefields">Save</button><button class="btn" data-act="discard">Discard</button></div>` : '') +
+  `<div class="sh-head"><div><div class="ordno big">${esc(dispId(id))}</div>${o.customer ? `<div class="custline">${esc(o.customer)}</div>` : ''}${o.po ? `<div class="poline">PO ${esc(o.po)}</div>` : ''}<span class="badge s-${esc(o.status)}">${esc(ST[idx].label)}</span></div><button class="x" data-act="close" aria-label="Close">×</button></div>
   <div class="bigdur ${p.cls}"><b>${esc(p.big)}</b><span>${esc(p.small)}</span></div>
   <div class="hint" style="margin-top:-6px;text-align:center">${esc(subline(o))}${byOf(o) ? ' · by ' + esc(byOf(o)) : ''}</div>
   ${hasLoad(o) ? `<div class="binbox"><b>${esc(loadText(o))}</b></div>` : (isVendor() ? '' : '<div class="binbox none">No bins or boxes entered yet</div>')}`;
@@ -563,16 +602,17 @@ function orderSheet(id){
       ST.map(s => `<button class="chip" data-act="setstatus" data-k="${s.k}" data-id="${esc(id)}" aria-pressed="${s.k === o.status}">${esc(s.tab)}</button>`).join('') + `</div>
       <div class="two">${o.fromSage
         ? `<div class="field"><label>Customer</label><div class="ro">${esc(o.customer)} <span class="tag">from Sage</span></div></div>`
-        : `<div class="field"><label for="fCust">Customer <small>${o.archivedFrom || o.frozen ? '(as shipped)' : '(not in Sage)'}</small></label><input id="fCust" data-field="customer" value="${esc(o.customer || '')}" maxlength="80"></div>`}
+        : `<div class="field"><label for="fCust">Customer <small>${o.archivedFrom || o.frozen ? '(as shipped)' : '(not in Sage)'}</small></label><input id="fCust" data-draft="customer" value="${esc(dv('customer', o.customer || ''))}" maxlength="80"></div>`}
       ${o.poFromSage
         ? `<div class="field"><label>PO</label><div class="ro">${esc(o.po)} <span class="tag">from Sage</span></div></div>`
-        : `<div class="field"><label for="fPo">PO <small>${o.archivedFrom || o.frozen ? '(as shipped)' : '(not in Sage)'}</small></label><input id="fPo" data-field="po" value="${esc(o.po || '')}" maxlength="40" autocomplete="off"></div>`}</div>
-      <div class="field"><label for="fNote">Note</label><input id="fNote" data-field="note" value="${esc(o.note || '')}" maxlength="120"></div>
-      <div class="two"><div class="field"><label for="fBins">Bins</label><input id="fBins" data-bins="1" value="${esc(binsOf(o).join(', '))}" placeholder="e.g. 12, 24, 7" autocomplete="off" spellcheck="false"></div>
-      <div class="field"><label for="fBoxes">Full case boxes</label><input id="fBoxes" data-boxes="1" type="number" inputmode="numeric" min="0" max="999" value="${boxesOf(o) || ''}" placeholder="How many"></div></div>
-      <details><summary>Fix the date for “${esc(ST[idx].tab)}”</summary>
-        <div class="field"><input type="date" id="fixDate" data-fix="${esc(o.status)}" value="${esc(isDate(dd[o.status]) ? dd[o.status] : today())}"></div>
-      </details>`;
+        : `<div class="field"><label for="fPo">PO <small>${o.archivedFrom || o.frozen ? '(as shipped)' : '(not in Sage)'}</small></label><input id="fPo" data-draft="po" value="${esc(dv('po', o.po || ''))}" maxlength="40" autocomplete="off"></div>`}</div>
+      <div class="field"><label for="fNote">Notes</label><textarea id="fNote" data-draft="note" rows="2" maxlength="300">${esc(dv('note', o.note || ''))}</textarea></div>
+      <div class="two"><div class="field"><label for="fBins">Bins</label><input id="fBins" data-draft="bins" value="${esc(dv('bins', binsOf(o).join(', ')))}" placeholder="e.g. 12, 24, 7" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label for="fBoxes">Full case boxes</label><input id="fBoxes" data-draft="boxes" type="number" inputmode="numeric" min="0" max="999" value="${esc(dv('boxes', boxesOf(o) || ''))}" placeholder="How many"></div></div>
+      <details ${'fix' in draft ? 'open' : ''}><summary>Fix the date for “${esc(ST[idx].tab)}”</summary>
+        <div class="field"><input type="date" id="fixDate" data-draft="fix" value="${esc(dv('fix', isDate(dd[o.status]) ? dd[o.status] : today()))}"></div>
+      </details>
+      <button class="btn${isDirty() ? ' primary' : ''}" id="saveBtn" data-act="savefields" ${isDirty() ? '' : 'disabled'}>${isDirty() ? 'Save changes' : 'No changes to save'}</button><div class="gap"></div>`;
   }
   h += `<div class="lbl">History</div><ul class="log">` +
     (log.length ? log.map(e => {
@@ -786,7 +826,7 @@ async function scanFile(file){
 // ---------- Events ----------
 document.addEventListener('click', async ev => {
   const t = ev.target.closest('[data-tab],[data-card],[data-act]');
-  if(ev.target.id === 'backdrop'){ closeSheet(); return; }
+  if(ev.target.id === 'backdrop'){ requestClose(); return; }
   if(!t) return;
   if(t.dataset.tab){
     tab = t.dataset.tab; LS.set('et_tab', tab); q = ''; $('#q').value = ''; selMode = false; sel.clear(); render();
@@ -800,7 +840,13 @@ document.addEventListener('click', async ev => {
   }
   const a = t.dataset.act, id = t.dataset.id;
   switch(a){
-    case 'close': closeSheet(); break;
+    case 'close': requestClose(); break;
+    case 'discard': closeSheet(); break;
+    case 'savefields': {
+      const closing = confirmClose;
+      if(await saveDraft()){ if(closing) closeSheet(); else { confirmClose = false; renderSheet(); } }
+      break;
+    }
     case 'scan': openScanner(); break;
     case 'scanclose': closeScanner(); break;
     case 'settings': openSheet({type:'settings'}); break;
@@ -824,12 +870,15 @@ document.addEventListener('click', async ev => {
     case 'advance': {
       const d = $('#actDate').value;
       if(!isDate(d)){ toast('Pick a date.'); break; }
+      if(isDirty() && !(await saveDraft())) break;
       await advance(id, d); break;
     }
     case 'setstatus': {
-      const o = orders[id]; if(!o || o.status === t.dataset.k) break;
-      const prev = clone(o); delete prev.id;
+      if(!orders[id] || orders[id].status === t.dataset.k) break;
       const dEl = $('#actDate'); const d = dEl && isDate(dEl.value) ? dEl.value : today();
+      if(isDirty() && !(await saveDraft())) break;
+      const o = orders[id]; if(!o) break;
+      const prev = clone(o); delete prev.id;
       if(await setStatus(id, t.dataset.k, d)) toast(id + ' → ' + ST[ix(t.dataset.k)].label, {label:'Undo', fn: () => restore(id, prev)});
       break;
     }
@@ -874,35 +923,19 @@ document.addEventListener('click', async ev => {
     }
   }
 });
-document.addEventListener('change', ev => {
+function onDraftInput(ev){
   const t = ev.target;
-  if(t.dataset && t.dataset.field && sheet && sheet.type === 'order'){
-    const o = orders[sheet.id];
-    const v = t.value.trim();
-    if(o && (o[t.dataset.field] || '') !== v) updateFields(sheet.id, {[t.dataset.field]: v});
-  }
-  if(t.dataset && t.dataset.bins && sheet && sheet.type === 'order' && !isVendor()){
-    const o = orders[sheet.id], b = parseBins(t.value);
-    t.value = b.join(', ');
-    if(o && binsOf(o).join(',') !== b.join(',')) updateFields(sheet.id, {bins: b}).then(ok => { if(ok) toast(b.length ? 'Bins saved' : 'Bins cleared'); });
-  }
-  if(t.dataset && t.dataset.boxes && sheet && sheet.type === 'order' && !isVendor()){
-    const o = orders[sheet.id], n = parseBoxes(t.value);
-    t.value = n || '';
-    if(o && boxesOf(o) !== n) updateFields(sheet.id, {boxes: n}).then(ok => { if(ok) toast(n ? 'Boxes saved' : 'Boxes cleared'); });
-  }
-  if(t.dataset && t.dataset.fix && sheet && sheet.type === 'order' && isDate(t.value)){
-    updateFields(sheet.id, {d: {[t.dataset.fix]: t.value}});
-    toast('Date updated');
-  }
-});
+  if(t.dataset && t.dataset.draft && sheet && sheet.type === 'order' && !isVendor()){ draft[t.dataset.draft] = t.value; updateSaveBtn(); }
+}
+document.addEventListener('change', onDraftInput);
 document.addEventListener('input', ev => {
   if(ev.target.id === 'addTxt') updateAddCount();
+  onDraftInput(ev);
 });
 $('#q').addEventListener('input', e => { q = e.target.value; selMode = false; sel.clear(); renderTabs(); renderList(); renderSelBar(); });
 $('#lookup').addEventListener('submit', e => { e.preventDefault(); doLookup(); });
 $('#photo').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if(f) scanFile(f); });
-document.addEventListener('keydown', e => { if(e.key === 'Escape' && sheet) closeSheet(); });
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && sheet) requestClose(); });
 document.addEventListener('visibilitychange', () => { if(document.hidden) closeScanner(); else { render(); poll(); } });
 setInterval(() => { if(!document.hidden && !sheetBusy()) render(); }, 5 * 60 * 1000);
 
