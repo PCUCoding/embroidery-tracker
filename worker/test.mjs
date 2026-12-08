@@ -202,7 +202,18 @@ r = await fix('SH000070', {what:'x'}); ok('fix needs whose mistake -> 400', r.st
 r = await fix('SH000070', {fault:'Someone'}); ok('fault must be Embroidery or PCU -> 400', r.status===400);
 r = await fix('SH000070', {fault:'PCU'}); ok('fix needs what or instruction sheet -> 400', r.status===400);
 r = await fix('SH000070', {fault:'Embroidery', what:'x'}, EMB); ok('vendor cannot create fixes -> 403', r.status===403);
-r = await fix('SH999997', {fault:'PCU', what:'x'}); ok('fix of unknown order -> 404', r.status===404);
+r = await fix('SH999997-3', {fault:'PCU', what:'x'}); ok('fix of an unknown kept-aside or fix id -> 404', r.status===404);
+r = await fix('SH999997-F1', {fault:'PCU', what:'x'}); ok('fix of an unknown fix id -> 404', r.status===404);
+// Older orders that were never in the tracker
+await sync([{id:'SH000071', name:'Old Sage Customer', po:'OLD-PO'}]);
+r = await fix('SH000071', {fault:'PCU', sheet:true, customer:'Typed name', po:'typed po'}); j = await r.json();
+ok('fix of an order not in the tracker: Sage name and PO win', r.status===200 && j.id==='SH000071-F1' && j.order.customer==='Old Sage Customer' && j.order.po==='OLD-PO' && j.order.fixOf==='SH000071' && j.order.fixNo===1, j);
+ok('...and no original order is created', !(await one('SH000071')));
+r = await fix('SH000072', {fault:'Embroidery', what:'names missing', customer:'  Typed   Name ', po:' P-9 '}); j = await r.json();
+ok('not in Sage either: typed customer and PO used', r.status===200 && j.id==='SH000072-F1' && j.order.customer==='Typed Name' && j.order.po==='P-9', j);
+r = await fix('SH000072', {fault:'PCU', what:'again'}); j = await r.json();
+ok('second fix of an order not in the tracker is F2', j.id==='SH000072-F2' && j.order.fixNo===2, j);
+r = await fix('SH000073', {fault:'PCU', what:'x'}, EMB); ok('vendor still cannot create fixes -> 403', r.status===403);
 r = await fix('SH000070', {fault:'Embroidery', what:'  5 polos,  logo crooked ', bins:['4','4','9'], boxes:'1', date:'2026-12-08'});
 j = await r.json();
 ok('creates SH000070-F1 at Ready to send', r.status===200 && j.id==='SH000070-F1' && j.order.status==='ready' && j.order.d.ready==='2026-12-08', j);

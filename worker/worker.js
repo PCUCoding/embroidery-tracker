@@ -189,7 +189,8 @@ export default {
 
     if (m[2] === '/fix') {
       // Items sent back to embroidery to be fixed: a new order SH013194-F1 (F2, ...) linked to the
-      // original, starting at Ready to send (or At embroidery), with what needs fixing and whose mistake.
+      // original (which needn't be in the tracker), starting at Ready to send (or At embroidery),
+      // with what needs fixing and whose mistake.
       if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
       if (vendor) return json({ error: 'not allowed' }, 403);
       const text = await req.text();
@@ -197,8 +198,16 @@ export default {
       let b;
       try { b = JSON.parse(text) || {}; } catch (e) { return json({ error: 'bad json' }, 400); }
       const row = await env.DB.prepare('SELECT o.data AS data, s.name AS sage, s.po AS spo FROM orders o LEFT JOIN sage_names s ON s.id = o.id WHERE o.id = ?1').bind(id).first();
-      if (!row) return json({ error: 'not found' }, 404);
-      const parent = withName(JSON.parse(row.data), id, row.sage, row.spo);
+      let parent;
+      if (row) parent = withName(JSON.parse(row.data), id, row.sage, row.spo);
+      else {
+        // An older order that was never in the tracker: the fix still gets its own order. Customer and PO
+        // come from Sage when it has them, otherwise from what was typed.
+        if (id.includes('-')) return json({ error: 'not found' }, 404);
+        const s = await env.DB.prepare('SELECT name, po FROM sage_names WHERE id = ?1').bind(id).first();
+        const tidy = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
+        parent = { customer: (s && s.name) || tidy(b.customer, 80), po: (s && s.po) || tidy(b.po, 40) };
+      }
       const root = parent.fixOf || id;
       if (!FAULTS.includes(b.fault)) return json({ error: 'pick whose mistake it was' }, 400);
       const what = String(b.what || '').replace(/\s+/g, ' ').trim().slice(0, 300);

@@ -143,6 +143,7 @@ h1{font-size:18px;margin:0;letter-spacing:-.01em}
 .bigdur span{font-size:13px}
 h2{font-size:20px;margin:0 0 6px}
 .hint{font-size:13px;color:var(--mute);line-height:1.4;margin:4px 0 10px}
+[hidden]{display:none!important}
 .field{margin:0 0 12px}
 .field label,.lbl{display:block;font-size:13px;font-weight:650;color:var(--mute);margin:0 0 5px}
 .field input,.field select,.field textarea{width:100%;border-radius:12px;border:1px solid var(--line);background:var(--card);padding:11px 12px;font-size:16px;min-height:46px}
@@ -600,7 +601,7 @@ function renderSheet(){
   else if(sheet.type === 'fix') el.innerHTML = fixSheet(sheet.id);
   else if(sheet.type === 'settings') el.innerHTML = settingsSheet(false);
   else if(sheet.type === 'welcome') el.innerHTML = settingsSheet(true);
-  if(sheet.type === 'add') updateAddCount();
+  if(sheet.type === 'add') applyAddMode();
 }
 function orderSheet(id){
   const o = orders[id];
@@ -614,7 +615,8 @@ function orderSheet(id){
   ${hasLoad(o) ? `<div class="binbox"><b>${esc(loadText(o))}</b></div>` : (isVendor() ? '' : '<div class="binbox none">No bins or boxes entered yet</div>')}`;
   if(o.fixOf){
     h += `<div class="fixbox"><b>What needs fixing:</b> ${esc(o.fixWhat || '—')}${o.fixSheet ? '<span class="sheetnote">See attached instruction sheet</span>' : ''}${o.fault && !isVendor() ? `<span class="sheetnote">Whose mistake: ${esc(o.fault)}</span>` : ''}</div>`;
-    if(!isVendor()) h += `<button class="btn" data-act="openorder" data-id="${esc(o.fixOf)}">Open the original order ${esc(o.fixOf)}</button><div class="gap"></div>`;
+    if(!isVendor()) h += orders[o.fixOf] ? `<button class="btn" data-act="openorder" data-id="${esc(o.fixOf)}">Open the original order ${esc(o.fixOf)}</button><div class="gap"></div>`
+      : `<div class="hint" style="margin:-4px 0 14px">The original order ${esc(o.fixOf)} isn’t in the tracker.</div>`;
   }
   if(o.archivedFrom) h += `<div class="note" style="margin-bottom:14px">An earlier use of ${esc(o.archivedFrom)}, kept aside ${esc(fmtDate(localDay(o.archivedAt)))}${o.archivedBy ? ' by ' + esc(o.archivedBy) : ''}.</div>`;
   if(canWrite && !isVendor() && canStartNew(o)){
@@ -688,6 +690,14 @@ function addSheet(pre){
   <div class="hint">One order per line. The customer comes from Sage; only type one after the number if Sage doesn't have it.</div>
   <div class="field"><textarea id="addTxt" rows="5" placeholder="SH013194&#10;SH013195" autocapitalize="characters" spellcheck="false">${esc(pre.text || '')}</textarea></div>
   <ul class="names" id="addNames"></ul>
+  <label class="checkline"><input type="checkbox" id="addFix" ${pre.fix ? 'checked' : ''}> Items sent back for a fix</label>
+  <div id="addFixBox" ${pre.fix ? '' : 'hidden'}>
+    <div class="hint">Works even if the original order isn't in the tracker.</div>
+    <div class="lbl">Whose mistake</div>
+    <div class="radios">${FAULTS.map(f => `<label><input type="radio" name="aFault" value="${f}"> ${f}</label>`).join('')}</div>
+    <div class="field"><label for="aWhat">What needs fixing</label><textarea id="aWhat" rows="3" maxlength="300" placeholder="e.g. 5 polos, logo crooked on left chest"></textarea></div>
+    <label class="checkline"><input type="checkbox" id="aSheet"> Instruction sheet attached (paper copy goes with the items)</label>
+  </div>
   <div class="two">
     <div class="field"><label for="addStatus">Status</label><select id="addStatus">${ST.map(s => `<option value="${s.k}" ${s.k === st ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></div>
     <div class="field"><label for="addDate">Date of new status</label><input type="date" id="addDate" value="${today()}"></div>
@@ -695,7 +705,7 @@ function addSheet(pre){
   <div class="two"><div class="field"><label for="addBins">Bins</label><input id="addBins" placeholder="e.g. 12, 24, 7" autocomplete="off" spellcheck="false" value="${esc(pre.bins || '')}"></div>
   <div class="field"><label for="addBoxes">Full case boxes</label><input id="addBoxes" type="number" inputmode="numeric" min="0" max="999" placeholder="How many"></div></div>
   <div class="hint" id="addBinsHint"></div>
-  <div class="hint">For orders already at embroidery, pick “At embroidery” and the day they were dropped off.</div>
+  <div class="hint" id="addEmbHint">For orders already at embroidery, pick “At embroidery” and the day they were dropped off.</div>
   <div class="hint" id="addCount"></div>
   <button class="btn primary" data-act="addsubmit" id="addGo">Add orders</button>`;
 }
@@ -712,9 +722,36 @@ function parseLines(txt){
   });
   return {rows: out, bad};
 }
+const isAddFix = () => !!($('#addFix') && $('#addFix').checked);
+// Switching the Add screen between new orders and a fix (fixes start at Ready to send or At embroidery).
+function applyAddMode(){
+  const fix = isAddFix();
+  $('#addFixBox').hidden = !fix;
+  const st = $('#addStatus');
+  Array.from(st.options).forEach(op => { op.disabled = fix && op.value !== 'ready' && op.value !== 'embroidery'; });
+  if(fix && st.options[st.selectedIndex].disabled) st.value = 'ready';
+  updateAddCount();
+}
 function updateAddCount(){
   const t = $('#addTxt'); if(!t) return;
   const {rows, bad} = parseLines(t.value);
+  if(isAddFix()){
+    let s = '';
+    if(!rows.length) s = 'Type or scan the SH number of the order the items are from.';
+    else if(rows.length > 1) s = 'A fix is for one order at a time.';
+    else s = 'Creates ' + rows[0].id + ' · Fix ' + (fixesOf(rows[0].id).length + 1) + (orders[rows[0].id] ? '' : '. The original isn’t in the tracker, and that’s fine.');
+    if(bad) s += ' · ' + bad + ' line' + (bad === 1 ? '' : 's') + ' not recognised';
+    $('#addCount').textContent = s;
+    const bi = $('#addBins'), bx = $('#addBoxes');
+    if(bi){ bi.disabled = false; bx.disabled = false; $('#addBinsHint').textContent = ''; }
+    $('#addGo').textContent = rows.length === 1 ? 'Create fix ' + (fixesOf(rows[0].id).length + 1) : 'Create fix';
+    $('#addGo').disabled = rows.length !== 1 || !canWrite;
+    $('#addEmbHint').hidden = true;
+    showAddNames(rows);
+    return;
+  }
+  $('#addGo').textContent = 'Add orders';
+  $('#addEmbHint').hidden = false;
   const inRows = new Set(rows.map(r => r.id));
   [...addNew].forEach(id => { if(!inRows.has(id) || !canStartNew(orders[id])) addNew.delete(id); });
   const dup = rows.filter(r => orders[r.id] && !addNew.has(r.id)).length;
@@ -736,6 +773,7 @@ function showAddNames(rows){
   const fresh = rows.filter(r => !orders[r.id] || addNew.has(r.id)).slice(0, 50);
   ul.innerHTML = rows.slice(0, 50).map(r => {
     const o = orders[r.id];
+    if(o && isAddFix()) return `<li><span>${esc(r.id)}</span><span>${esc([o.customer, o.po ? 'PO ' + o.po : ''].filter(Boolean).join(' · '))} <span class="miss">(in the tracker)</span></span></li>`;
     if(o && !addNew.has(r.id)){
       const right = canStartNew(o)
         ? `<span class="miss">Shipped ${esc(fmtDate((o.d || {}).shipped))}</span> <button type="button" class="linkbtn" data-act="addnewtoggle" data-id="${esc(r.id)}">Start a new one</button>`
@@ -783,6 +821,40 @@ function csv(){
 }
 
 // ---------- Actions ----------
+async function createFix(id, body, btn){
+  let j = null;
+  btn.disabled = true;
+  try{
+    writeSeq++;
+    const res = await call('POST', '/api/orders/' + encodeURIComponent(id) + '/fix', body);
+    j = await res.json();
+    if(!res.ok && j && j.error) toast(j.error.charAt(0).toUpperCase() + j.error.slice(1) + '.');
+  }catch(e){ writeError(e); }finally{ writeSeq++; }
+  btn.disabled = false;
+  if(j && j.order){
+    orders = Object.assign({}, orders, {[j.id]: j.order}); etag = null; saveCache();
+    tab = j.order.status; LS.set('et_tab', tab); q = ''; if($('#q')) $('#q').value = '';
+    openSheet({type:'order', id: j.id}); render();
+    toast(dispId(j.id) + ' created');
+  }
+}
+function fixBody(faultName, whatId, sheetId, binsId, boxesId, statusId, dateId){
+  const fault = (document.querySelector('input[name="' + faultName + '"]:checked') || {}).value;
+  const what = $(whatId).value.trim(), sheetOn = $(sheetId).checked, date = $(dateId).value;
+  if(!fault){ toast('Pick whose mistake it was.'); return null; }
+  if(!what && !sheetOn){ toast('Say what needs fixing, or tick Instruction sheet attached.'); return null; }
+  if(!isDate(date)){ toast('Pick a date.'); return null; }
+  return {fault, what, sheet: sheetOn, bins: parseBins($(binsId).value), boxes: parseBoxes($(boxesId).value), status: $(statusId).value === 'embroidery' ? 'embroidery' : 'ready', date};
+}
+async function doAddFix(){
+  const {rows} = parseLines($('#addTxt').value);
+  if(rows.length !== 1){ toast('A fix is for one order at a time.'); return; }
+  const body = fixBody('aFault', '#aWhat', '#aSheet', '#addBins', '#addBoxes', '#addStatus', '#addDate');
+  if(!body) return;
+  const r = rows[0];
+  if(!orders[r.id]){ body.customer = sageNames[r.id] || r.customer; body.po = sagePos[r.id] || ''; }
+  await createFix(r.id, body, $('#addGo'));
+}
 async function doAdd(){
   const {rows} = parseLines($('#addTxt').value);
   const status = $('#addStatus').value, date = $('#addDate').value;
@@ -902,27 +974,8 @@ document.addEventListener('click', async ev => {
       if(isDirty() && !(await saveDraft())) break;
       openSheet({type:'fix', id}); break;
     case 'fixsubmit': {
-      const fault = (document.querySelector('input[name="nFault"]:checked') || {}).value;
-      const what = $('#nWhat').value.trim(), sheetOn = $('#nSheet').checked;
-      if(!fault){ toast('Pick whose mistake it was.'); break; }
-      if(!what && !sheetOn){ toast('Say what needs fixing, or tick Instruction sheet attached.'); break; }
-      const date = $('#nDate').value;
-      if(!isDate(date)){ toast('Pick a date.'); break; }
-      t.disabled = true;
-      const body = {fault, what, sheet: sheetOn, bins: parseBins($('#nBins').value), boxes: parseBoxes($('#nBoxes').value), status: $('#nStatus').value, date};
-      let j = null;
-      try{
-        writeSeq++;
-        const res = await call('POST', '/api/orders/' + encodeURIComponent(id) + '/fix', body);
-        j = await res.json();
-      }catch(e){ writeError(e); }finally{ writeSeq++; }
-      t.disabled = false;
-      if(j && j.order){
-        orders = Object.assign({}, orders, {[j.id]: j.order}); etag = null; saveCache();
-        tab = j.order.status; LS.set('et_tab', tab);
-        openSheet({type:'order', id: j.id}); render();
-        toast(dispId(j.id) + ' created');
-      }
+      const body = fixBody('nFault', '#nWhat', '#nSheet', '#nBins', '#nBoxes', '#nStatus', '#nDate');
+      if(body) await createFix(id, body, t);
       break;
     }
     case 'discard': closeSheet(); break;
@@ -970,7 +1023,7 @@ document.addEventListener('click', async ev => {
       if(confirmDel !== id){ confirmDel = id; renderSheet(); break; }
       await enqueue(() => coll.doc(id).delete()).then(() => { closeSheet(); toast(id + ' deleted'); }, writeError);
       break;
-    case 'addsubmit': doAdd(); break;
+    case 'addsubmit': if(isAddFix()) doAddFix(); else doAdd(); break;
     case 'addnewtoggle':
       if(addNew.has(id)) addNew.delete(id); else if(canStartNew(orders[id])) addNew.add(id);
       updateAddCount(); break;
@@ -1011,7 +1064,7 @@ function onDraftInput(ev){
   const t = ev.target;
   if(t.dataset && t.dataset.draft && sheet && sheet.type === 'order' && !isVendor()){ draft[t.dataset.draft] = t.type === 'checkbox' ? t.checked : t.value; updateSaveBtn(); }
 }
-document.addEventListener('change', onDraftInput);
+document.addEventListener('change', ev => { if(ev.target.id === 'addFix') applyAddMode(); onDraftInput(ev); });
 document.addEventListener('input', ev => {
   if(ev.target.id === 'addTxt') updateAddCount();
   onDraftInput(ev);
